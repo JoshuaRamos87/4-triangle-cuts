@@ -96,6 +96,7 @@ class HaberdasherLabApp {
         combResultsWrap: document.getElementById('comb-results-wrap'),
         paramResultsWrap: document.getElementById('param-results-wrap'),
         familyCheckboxes: document.getElementById('family-checkboxes'),
+        checkCornerCuts: document.getElementById('check-corner-cuts'),
         selectSubdiv: document.getElementById('select-subdiv'),
         inputParamSamples: document.getElementById('input-param-samples'),
         btnStart: document.getElementById('btn-search-start'),

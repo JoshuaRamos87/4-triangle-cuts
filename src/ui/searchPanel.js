@@ -69,6 +69,7 @@ export class SearchPanelController {
     return {
       mode: this.mode,
       families: this._getSelectedFamilies(),
+      allowCornerCuts: this.dom.checkCornerCuts ? this.dom.checkCornerCuts.checked : true,
       maxSubdivisions: Number(this.dom.selectSubdiv.value) || 0,
       allowFlip: this.allowFlip,
       maxSamples: Math.max(50, Math.min(1000, Number(this.dom.inputParamSamples.value) || 240)),
@@ -118,6 +119,9 @@ export class SearchPanelController {
       this.pushConfig();
     });
 
+    if (this.dom.checkCornerCuts) {
+      this.dom.checkCornerCuts.addEventListener('change', () => this.pushConfig());
+    }
     this.dom.selectSubdiv.addEventListener('change', () => this.pushConfig());
     this.dom.inputParamSamples.addEventListener('change', () => this.pushConfig());
 

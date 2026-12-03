@@ -30,9 +30,12 @@ export class CombinatorialSearchEngine {
     this.config = {
       families: config.families || SKELETON_FAMILIES.map((f) => f.id),
       maxSubdivisions: config.maxSubdivisions || 0,
+      allowCornerCuts: config.allowCornerCuts !== undefined ? !!config.allowCornerCuts : true,
       allowFlip: !!config.allowFlip,
       maxSamplePruned: config.maxSamplePruned || 40,
       maxSurvivorsStored: config.maxSurvivorsStored || 60,
+      shardIndex: config.shardIndex || 0,
+      shardCount: config.shardCount || 1,
     };
     this.reset();
   }
@@ -41,39 +44,67 @@ export class CombinatorialSearchEngine {
     this.graphsT = enumerateCutGraphs('T', {
       families: this.config.families,
       maxSubdivisions: this.config.maxSubdivisions,
+      allowCornerCuts: this.config.allowCornerCuts,
       includeLemma14Violations: true,
     });
     this.graphsS = enumerateCutGraphs('S', {
       families: this.config.families,
       maxSubdivisions: this.config.maxSubdivisions,
+      allowCornerCuts: this.config.allowCornerCuts,
       includeLemma14Violations: false,
     });
 
     // Separate valid T graphs from Lemma 14 violators so we count exact Stage 1 pruning
     const lemma14InvalidT = this.graphsT.filter((g) => g.violatesLemma14);
-    this.validGraphsT = this.graphsT.filter((g) => !g.violatesLemma14);
+    let allValidT = this.graphsT.filter((g) => !g.violatesLemma14);
 
-    // Order pairs so H-TREE x CROSS-X (and low-complexity straight cuts) appear early
-    // for fast feedback while still scanning every single pair exhaustively.
+    // Order pairs so H-TREE x CROSS-X and non-corner cuts appear early for instant feedback,
+    // followed systematically by corner-incident cuts and all remaining families.
     const familyRank = (f) => {
-      const order = ['H-TREE', 'CROSS-X', '3-CHORD-PAR', '3-CHORD-STAR', 'Y-CHORD', 'INSCRIBED-TRI', 'RING-3SPOKE'];
+      const order = [
+        'H-TREE', 'CROSS-X', 'FAN-3', 'ZIGZAG-3', 'V-PLUS-T', 'V-PLUS-CHORD',
+        '3-CHORD-PAR', '3-CHORD-STAR', 'Y-CHORD', 'INSCRIBED-TRI', 'RING-3SPOKE',
+      ];
       const idx = order.indexOf(f);
       return idx === -1 ? 99 : idx;
     };
-    this.validGraphsT.sort((a, b) => familyRank(a.family) - familyRank(b.family) || a.vertices.length - b.vertices.length);
-    this.graphsS.sort((a, b) => familyRank(a.family) - familyRank(b.family) || a.vertices.length - b.vertices.length);
+    allValidT.sort((a, b) => (a.hasCornerCut ? 1 : 0) - (b.hasCornerCut ? 1 : 0) || familyRank(a.family) - familyRank(b.family) || a.vertices.length - b.vertices.length);
+    this.graphsS.sort((a, b) => (a.hasCornerCut ? 1 : 0) - (b.hasCornerCut ? 1 : 0) || familyRank(a.family) - familyRank(b.family) || a.vertices.length - b.vertices.length);
 
-    // Build pair queue of (tIdx, sIdx)
-    this.totalGraphPairs = this.graphsT.length * this.graphsS.length;
-    this.pairCursor = 0;
+    if (this.config.shardCount > 1) {
+      this.validGraphsT = allValidT.filter((_, idx) => idx % this.config.shardCount === this.config.shardIndex);
+    } else {
+      this.validGraphsT = allValidT;
+    }
+
+    // Partition into 4 progressive tiers (non-corner x non-corner FIRST for fast golden feedback,
+    // followed exhaustively by all corner-incident tiers) with zero extra memory!
+    const tSide = this.validGraphsT.filter((g) => !g.hasCornerCut);
+    const tCorner = this.validGraphsT.filter((g) => g.hasCornerCut);
+    const sSide = this.graphsS.filter((g) => !g.hasCornerCut);
+    const sCorner = this.graphsS.filter((g) => g.hasCornerCut);
+
+    this.tiers = [
+      { listT: tSide, listS: sSide },
+      { listT: tSide, listS: sCorner },
+      { listT: tCorner, listS: sSide },
+      { listT: tCorner, listS: sCorner },
+    ].filter((t) => t.listT.length > 0 && t.listS.length > 0);
+    this.tierIdx = 0;
+    this.tierCursor = 0;
+
+    // Build pair counters
+    const lemma14Count = this.config.shardIndex === 0 ? lemma14InvalidT.length * this.graphsS.length : 0;
     this.totalValidPairs = this.validGraphsT.length * this.graphsS.length;
+    this.totalGraphPairs = this.totalValidPairs + lemma14Count;
+    this.pairCursor = 0;
 
     this.stats = {
       graphsTCount: this.graphsT.length,
       graphsSCount: this.graphsS.length,
       totalGraphPairs: this.totalGraphPairs,
-      pairsEvaluated: lemma14InvalidT.length * this.graphsS.length,
-      prunedLemma14: lemma14InvalidT.length * this.graphsS.length,
+      pairsEvaluated: lemma14Count,
+      prunedLemma14: lemma14Count,
       prunedMultiset: 0,
       vdAssignmentsTested: 0,
       prunedVD: 0,
@@ -106,25 +137,35 @@ export class CombinatorialSearchEngine {
   }
 
   /**
-   * Process up to `batchPairs` (G_T, G_S) pairs and return current snapshot.
+   * Process up to `batchPairs` (G_T, G_S) pairs across the 4 progressive tiers.
    */
   step(batchPairs = 8) {
     if (this.stats.done) return this.getSnapshot();
 
-    const nS = this.graphsS.length;
     let processed = 0;
 
-    while (processed < batchPairs && this.pairCursor < this.totalValidPairs) {
-      const tIdx = Math.floor(this.pairCursor / nS);
-      const sIdx = this.pairCursor % nS;
+    while (processed < batchPairs && this.tierIdx < this.tiers.length) {
+      const tier = this.tiers[this.tierIdx];
+      const nS = tier.listS.length;
+      const tierTotal = tier.listT.length * nS;
+
+      if (this.tierCursor >= tierTotal) {
+        this.tierIdx++;
+        this.tierCursor = 0;
+        continue;
+      }
+
+      const tIdx = Math.floor(this.tierCursor / nS);
+      const sIdx = this.tierCursor % nS;
+      this.tierCursor++;
       this.pairCursor++;
       processed++;
 
-      this._evaluateGraphPair(this.validGraphsT[tIdx], this.graphsS[sIdx]);
+      this._evaluateGraphPair(tier.listT[tIdx], tier.listS[sIdx]);
       this.stats.pairsEvaluated++;
     }
 
-    if (this.pairCursor >= this.totalValidPairs) {
+    if (this.tierIdx >= this.tiers.length) {
       this.stats.done = true;
     }
 
@@ -302,56 +343,68 @@ function enumerateValidMatchings(gT, gS, allowFlip, stats) {
   const results = [];
   const seenVdKeys = new Set();
 
-  // Group S faces by sideCount
-  const usedS = [false, false, false, false];
-  const currentMap = new Array(4);
+  function runPass(permitFlips, requireAtLeastOneFlip, passCap) {
+    let passCount = 0;
+    const usedS = [false, false, false, false];
+    const currentMap = new Array(4);
 
-  const maxResults = allowFlip ? 48 : 24;
-
-  function backtrackFace(tIdx) {
-    if (results.length >= maxResults) return; // cap per pair to prevent combinatorial blowup in symmetric cases
-    if (tIdx === 4) {
-      stats.vdAssignmentsTested++;
-      const vd = buildCombinatorialVD(gT, gS, currentMap);
-      if (vd.allBalanced && vd.allLemma18Pass) {
-        const key = vdCanonicalKey(vd, currentMap);
-        if (!seenVdKeys.has(key)) {
-          seenVdKeys.add(key);
-          results.push({
-            faceMapping: currentMap.map((m) => ({ ...m })),
-            vd,
-          });
-        }
-      } else {
-        stats.prunedVD++;
-      }
-      return;
-    }
-
-    const fT = gT.faces[tIdx];
-    const n = fT.sideCount;
-    const flipChoices = allowFlip ? [false, true] : [false];
-
-    for (let sIdx = 0; sIdx < 4; sIdx++) {
-      if (usedS[sIdx]) continue;
-      const fS = gS.faces[sIdx];
-      if (fS.sideCount !== n) continue;
-
-      usedS[sIdx] = true;
-      for (const flipped of flipChoices) {
-        for (let shift = 0; shift < n; shift++) {
-          if (!isFaceCornerAlignmentCompatible(gT, gS, fT, fS, shift, flipped)) {
-            continue;
+    function backtrackFace(tIdx, hasFlipped) {
+      if (passCount >= passCap) return;
+      if (tIdx === 4) {
+        if (requireAtLeastOneFlip && !hasFlipped) return;
+        stats.vdAssignmentsTested++;
+        const vd = buildCombinatorialVD(gT, gS, currentMap);
+        if (vd.allBalanced && vd.allLemma18Pass) {
+          const key = vdCanonicalKey(vd, currentMap);
+          if (!seenVdKeys.has(key)) {
+            seenVdKeys.add(key);
+            results.push({
+              faceMapping: currentMap.map((m) => ({ ...m })),
+              vd,
+            });
+            passCount++;
           }
-          currentMap[tIdx] = { tFaceIdx: tIdx, sFaceIdx: sIdx, cornerShift: shift, flipped };
-          backtrackFace(tIdx + 1);
+        } else {
+          stats.prunedVD++;
         }
+        return;
       }
-      usedS[sIdx] = false;
+
+      const fT = gT.faces[tIdx];
+      const n = fT.sideCount;
+      const flipChoices = permitFlips ? [false, true] : [false];
+
+      for (let sIdx = 0; sIdx < 4; sIdx++) {
+        if (usedS[sIdx]) continue;
+        const fS = gS.faces[sIdx];
+        if (fS.sideCount !== n) continue;
+
+        usedS[sIdx] = true;
+        for (const flipped of flipChoices) {
+          for (let shift = 0; shift < n; shift++) {
+            if (!isFaceCornerAlignmentCompatible(gT, gS, fT, fS, shift, flipped)) {
+              continue;
+            }
+            currentMap[tIdx] = { tFaceIdx: tIdx, sFaceIdx: sIdx, cornerShift: shift, flipped };
+            backtrackFace(tIdx + 1, hasFlipped || flipped);
+            if (passCount >= passCap) break;
+          }
+          if (passCount >= passCap) break;
+        }
+        usedS[sIdx] = false;
+        if (passCount >= passCap) break;
+      }
     }
+
+    backtrackFace(0, false);
   }
 
-  backtrackFace(0);
+  // Always search strict rigid matchings first so reflections never crowd out rigid solutions
+  runPass(false, false, 32);
+  if (allowFlip) {
+    runPass(true, true, 64);
+  }
+
   return results;
 }
 
@@ -368,8 +421,11 @@ function isFaceCornerAlignmentCompatible(gT, gS, fT, fS, shift, flipped) {
     const sPos = flipped ? ((shift - k) % n + n) % n : (shift + k) % n;
     const sV = gS.vertices[fS.corners[sPos]];
 
-    // Exact 60° cannot equal exact 90°!
-    if (tV.type === 'CORNER' && sV.type === 'CORNER') return false;
+    // An unsplit S-CORNER has angle strictly 90°.
+    // Any T-CORNER (unsplit = 60°, or split < 60°) can NEVER equal 90°!
+    if (tV.type === 'CORNER' && sV.type === 'CORNER' && (sV.cornerDegree || 1) === 1) {
+      return false;
+    }
   }
   return true;
 }

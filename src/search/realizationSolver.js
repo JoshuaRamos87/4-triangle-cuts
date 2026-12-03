@@ -181,15 +181,19 @@ export function solveGeometricRealization(candidate, options = {}) {
   let bestCost = Infinity;
 
   for (let sIdx = 0; sIdx < seeds.length; sIdx++) {
-    const iters = sIdx === 0 ? maxIters : Math.min(40, maxIters);
-    const result = levenbergMarquardt(evalResiduals, seeds[sIdx], iters);
+    // Fast 25-iteration screen; only polish if it enters a promising basin
+    const screen = levenbergMarquardt(evalResiduals, seeds[sIdx], Math.min(25, maxIters));
+    let result = screen;
+    if (screen.cost < 0.12 && screen.cost > 1e-11 && maxIters > 25) {
+      result = levenbergMarquardt(evalResiduals, screen.params, maxIters - 25);
+    }
     if (result.cost < bestCost) {
       bestCost = result.cost;
       bestParams = result.params;
     }
     if (bestCost < 1e-11) break;
-    // If after 2 starts the topology is still far from Euclidean closure, skip remaining restarts
-    if (sIdx >= 1 && bestCost > 0.2) break;
+    // Skip remaining restarts if first two starts stall far from Euclidean closure
+    if (sIdx >= 1 && bestCost > 0.18) break;
   }
 
   const rmsResidual = Math.sqrt(bestCost);

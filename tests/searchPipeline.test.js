@@ -1,23 +1,30 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { enumerateCutGraphs } from '../src/search/skeletonEnumerator.js';
+import { enumerateCutGraphs, SKELETON_FAMILIES } from '../src/search/skeletonEnumerator.js';
 import { CombinatorialSearchEngine } from '../src/search/searchPipeline.js';
 import { ParametricSearchEngine } from '../src/search/parametricExplorer.js';
 
 describe('Automated 4-Piece Search Pipeline', () => {
-  it('enumerates non-empty canonical cut graphs and detects Lemma 14 violations', () => {
-    const gT = enumerateCutGraphs('T', { families: ['H-TREE', 'CROSS-X'], includeLemma14Violations: true });
-    const gS = enumerateCutGraphs('S', { families: ['H-TREE', 'CROSS-X'] });
+  it('enumerates all 11 planar 4-face families including corner-incident cuts and detects Lemma 14 violations', () => {
+    assert.equal(SKELETON_FAMILIES.length, 11);
+    const gT = enumerateCutGraphs('T', { allowCornerCuts: true, includeLemma14Violations: true });
+    const gS = enumerateCutGraphs('S', { allowCornerCuts: true });
     assert.ok(gT.length > 0);
     assert.ok(gS.length > 0);
     assert.ok(gT.some((g) => g.violatesLemma14), 'Should detect Lemma 14 violations for Stage 1 pruning');
     assert.ok(gT.some((g) => !g.violatesLemma14), 'Should produce valid Lemma 14 graphs');
+    assert.ok(gT.some((g) => g.hasCornerCut), 'Should generate corner-incident cut graphs for T');
+    assert.ok(gS.some((g) => g.hasCornerCut), 'Should generate corner-incident cut graphs for S');
+    for (const fam of SKELETON_FAMILIES) {
+      assert.ok(gS.some((g) => g.family === fam.id), `Expected S cut graphs for family ${fam.id}`);
+    }
   });
 
   it('GOLDEN SELF-CHECK: organically enumerates, survives pruning, and rediscovers Dudeney 1902 dissection', () => {
     const engine = new CombinatorialSearchEngine({
       families: ['H-TREE', 'CROSS-X'],
+      allowCornerCuts: false,
       maxSubdivisions: 0,
       allowFlip: false,
     });
