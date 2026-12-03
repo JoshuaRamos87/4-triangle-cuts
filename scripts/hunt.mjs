@@ -109,7 +109,7 @@ function runMain() {
           shardIndex: i,
           shardCount: opts.threads,
           maxSamplePruned: 10,
-          maxSurvivorsStored: 20,
+          maxSurvivorsStored: 80,
         },
       },
     });
@@ -163,6 +163,8 @@ function finishHunt(snapshots, opts, totalMs) {
     prunedEDBounds: 0,
     realizationsTested: 0,
     prunedRealization: 0,
+    deepRetriesTriggered: 0,
+    bestNearMissResidual: null,
     verifiedSolutions: 0,
     novelCandidates: 0,
     dudeneyRediscovered: false,
@@ -170,6 +172,8 @@ function finishHunt(snapshots, opts, totalMs) {
 
   const allSolutions = [];
   const seenKeys = new Set();
+  const nearMisses = [];
+  const seenNearMissKeys = new Set();
 
   for (const snap of snapshots) {
     const s = snap.stats;
@@ -185,6 +189,7 @@ function finishHunt(snapshots, opts, totalMs) {
     agg.prunedEDBounds += s.prunedEDBounds;
     agg.realizationsTested += s.realizationsTested;
     agg.prunedRealization += s.prunedRealization;
+    agg.deepRetriesTriggered += s.deepRetriesTriggered || 0;
     if (s.dudeneyRediscovered) agg.dudeneyRediscovered = true;
 
     for (const sol of snap.verifiedSolutions) {
@@ -194,8 +199,19 @@ function finishHunt(snapshots, opts, totalMs) {
         allSolutions.push(sol);
       }
     }
+
+    for (const nm of snap.survivingTopologies || []) {
+      const key = `${nm.gTFamily}|${nm.gSFamily}|${(nm.faceMultiset || []).join(',')}|${nm.usesFlip ? 'F' : 'R'}|${nm.residual.toFixed(4)}`;
+      if (!seenNearMissKeys.has(key)) {
+        seenNearMissKeys.add(key);
+        nearMisses.push(nm);
+      }
+    }
   }
 
+  nearMisses.sort((a, b) => a.residual - b.residual);
+  const topSurvivors = nearMisses.slice(0, 80);
+  agg.bestNearMissResidual = topSurvivors[0]?.residual ?? null;
   agg.verifiedSolutions = allSolutions.length;
   agg.novelCandidates = allSolutions.filter((s) => s.classification === 'NOVEL_CANDIDATE').length;
 
@@ -208,6 +224,7 @@ function finishHunt(snapshots, opts, totalMs) {
   console.log(`  Stage 3 — VD/Lemma 18  : ${agg.prunedVD.toLocaleString()} / ${agg.vdAssignmentsTested.toLocaleString()} pruned`);
   console.log(`  Stage 4 — ED Q(3^1/4)  : ${(agg.prunedEDIrrational + agg.prunedEDAlgebraic + agg.prunedEDBounds).toLocaleString()} / ${agg.edSystemsTested.toLocaleString()} pruned (${agg.prunedEDIrrational} irrational, ${agg.prunedEDAlgebraic} algebraic, ${agg.prunedEDBounds} bounds)`);
   console.log(`  Stage 5 — 2D Closure   : ${agg.realizationsTested.toLocaleString()} tested → ${agg.prunedRealization.toLocaleString()} unrealizable`);
+  console.log(`  Deep Retries Triggered : ${agg.deepRetriesTriggered.toLocaleString()}`);
   console.log(`  Golden Dudeney Check   : ${agg.dudeneyRediscovered ? 'PASS (Rediscovered ✓)' : 'Not in selected families'}`);
   console.log(`  Verified Solutions     : ${agg.verifiedSolutions} (${agg.novelCandidates} NOVEL CANDIDATES!)`);
   console.log('');
@@ -217,6 +234,17 @@ function finishHunt(snapshots, opts, totalMs) {
     if (sol.classification === 'NOVEL_CANDIDATE') {
       console.log('    Pieces (T):', JSON.stringify(sol.dissection.pieces.map((p) => p.trianglePoly.map((pt) => [Number(pt.x.toFixed(4)), Number(pt.y.toFixed(4))]))));
     }
+  }
+
+  if (topSurvivors.length > 0) {
+    console.log('  TOP 5 CLOSEST NEAR-MISSES (sorted by lowest residual)');
+    for (const nm of topSurvivors.slice(0, 5)) {
+      const fitStr = nm.coverageRatio != null ? `${(nm.coverageRatio * 100).toFixed(2)}%` : '—';
+      const ovlStr = nm.overlapRatio != null ? `${(nm.overlapRatio * 100).toFixed(2)}%` : '—';
+      const deepTag = nm.deepRetried ? ' [deep-retried]' : '';
+      console.log(`    • ${nm.gTFamily} → ${nm.gSFamily} [${(nm.faceMultiset || []).join(',')}] | res=${nm.residual.toFixed(4)} | fit=${fitStr} | ovl=${ovlStr} | ${nm.usesFlip ? 'FLIPPED' : 'RIGID'}${deepTag}`);
+    }
+    console.log('');
   }
 
   if (opts.outFile) {
@@ -231,7 +259,7 @@ function finishHunt(snapshots, opts, totalMs) {
         progress: 1,
         stats: { ...agg, done: true },
         verifiedSolutions: allSolutions,
-        survivingTopologies: snapshots.flatMap((s) => s.survivingTopologies).slice(0, 80),
+        survivingTopologies: topSurvivors,
         samplePruned: snapshots.flatMap((s) => s.samplePruned).slice(0, 40),
       },
     };

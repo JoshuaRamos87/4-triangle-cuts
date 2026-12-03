@@ -44,6 +44,20 @@ describe('Automated 4-Piece Search Pipeline', () => {
     assert.ok(dud.coverageRatio > 0.999, `Expected >99.9% coverage, got ${dud.coverageRatio}`);
     assert.ok(dud.overlapRatio < 0.001, `Expected <0.1% overlap, got ${dud.overlapRatio}`);
     assert.equal(dud.usesFlip, false);
+
+    assert.ok(snap.survivingTopologies.length > 0, 'Should record closest near-misses');
+    for (let i = 1; i < snap.survivingTopologies.length; i++) {
+      assert.ok(
+        snap.survivingTopologies[i - 1].residual <= snap.survivingTopologies[i].residual,
+        'Near-misses must be sorted ascending by residual'
+      );
+    }
+    assert.equal(snap.stats.bestNearMissResidual, snap.survivingTopologies[0].residual);
+    assert.equal(typeof snap.stats.deepRetriesTriggered, 'number');
+    assert.ok(snap.survivingTopologies[0].dissection, 'Closest near-miss should attach inspectable dissection');
+    assert.equal(snap.survivingTopologies[0].dissection.pieces.length, 4);
+    assert.equal(snap.survivingTopologies[0].dissection.isHinged, false);
+
     assert.doesNotThrow(() => structuredClone(snap), 'Combinatorial snapshot must be Web Worker postMessage-safe');
   });
 

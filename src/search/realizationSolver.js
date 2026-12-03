@@ -48,7 +48,14 @@ import { PIECE_COLORS, PIECE_NAMES, createDudeneyDissection } from '../math/dude
  *   }
  */
 export function solveGeometricRealization(candidate, options = {}) {
-  const { maxRestarts = 4, maxIters = 70, allowFlip = false } = options;
+  const {
+    maxRestarts = 4,
+    maxIters = 70,
+    allowFlip = false,
+    deepRetryThreshold = 0.25,
+    deepRestarts = 24,
+    deepMaxIters = 100,
+  } = options;
   const { gT, gS, faceMapping, linearSolution } = candidate;
 
   const tri = createEquilateralTriangle(TRI_SIDE);
@@ -57,7 +64,6 @@ export function solveGeometricRealization(candidate, options = {}) {
   // Build compact parameter layout for both G_T and G_S
   const layoutT = buildParamLayout(gT, tri, 0);
   const layoutS = buildParamLayout(gS, sq, layoutT.paramCount);
-  const totalParams = layoutT.paramCount + layoutS.paramCount;
 
   // Precompute flat-vertex collinearity triples (prev, flatV, next) on both graphs
   const flatTriplesT = extractFlatTriples(gT);
@@ -196,43 +202,149 @@ export function solveGeometricRealization(candidate, options = {}) {
     if (sIdx >= 1 && bestCost > 0.18) break;
   }
 
-  const rmsResidual = Math.sqrt(bestCost);
+  let rmsResidual = Math.sqrt(bestCost);
+  let deepRetried = false;
+
+  // Deep retry on borderline close calls so narrow solution pockets aren't missed
+  if (bestParams && rmsResidual > 1e-4 && rmsResidual < deepRetryThreshold && deepRestarts > 0) {
+    deepRetried = true;
+    const extraSeeds = buildInitialSeeds(layoutT, layoutS, gT, gS, linearSolution, deepRestarts, {
+      rngSeed: 7919,
+      wideJitter: 0.42,
+      baseParams: bestParams,
+    });
+    for (const seed of extraSeeds) {
+      const screen = levenbergMarquardt(evalResiduals, seed, Math.min(30, deepMaxIters));
+      let result = screen;
+      if (screen.cost < Math.max(0.12, bestCost * 1.5) && screen.cost > 1e-11 && deepMaxIters > 30) {
+        result = levenbergMarquardt(evalResiduals, screen.params, deepMaxIters - 30);
+      }
+      if (result.cost < bestCost) {
+        bestCost = result.cost;
+        bestParams = result.params;
+      }
+      if (bestCost < 1e-11) break;
+    }
+    rmsResidual = Math.sqrt(bestCost);
+  }
+
   if (rmsResidual > 1e-4 || !bestParams) {
     return {
       solved: false,
       residual: rmsResidual,
+      deepRetried,
       classification: 'UNREALIZABLE',
       dissection: null,
       metrics: null,
+      _buildAttempt: () =>
+        bestParams
+          ? buildAttemptFromParams(bestParams, candidate, layoutT, layoutS, tri, sq, rmsResidual, allowFlip)
+          : null,
     };
   }
 
   // Reconstruct concrete 2D polygons & verify exact coverage, zero overlap, and flip rule
-  const ptsT = decodePoints(bestParams, layoutT, tri);
-  const ptsS = decodePoints(bestParams, layoutS, sq);
+  for (const fm of faceMapping) {
+    if (fm.flipped && !allowFlip) {
+      return { solved: false, residual: rmsResidual, deepRetried, classification: 'UNREALIZABLE', dissection: null, metrics: null };
+    }
+  }
+
+  const attempt = buildAttemptFromParams(bestParams, candidate, layoutT, layoutS, tri, sq, rmsResidual, allowFlip);
+  if (!attempt) {
+    return { solved: false, residual: rmsResidual, deepRetried, classification: 'UNREALIZABLE', dissection: null, metrics: null };
+  }
+
+  const { pieces, metrics, dissection } = attempt;
+
+  // Verify strict geometric validity: >99.9% square coverage and <0.1% overlap
+  const valid =
+    metrics.coverageRatio > 0.999 &&
+    metrics.overlapRatio < 0.001 &&
+    metrics.overflowArea < 0.002;
+
+  if (!valid) {
+    return {
+      solved: false,
+      residual: Math.max(rmsResidual, metrics.loss),
+      deepRetried,
+      classification: 'UNREALIZABLE',
+      dissection,
+      metrics,
+    };
+  }
+
+  const classification = classifySolutionAgainstDudeney(pieces);
+  dissection.id = `solved-${candidate.id || Date.now()}`;
+  dissection.name =
+    classification === 'DUDENEY'
+      ? 'Rediscovered: Dudeney (1902)'
+      : classification === 'DUDENEY_MIRROR'
+        ? 'Rediscovered: Dudeney (Mirror)'
+        : `Candidate Solution (${gT.family} → ${gS.family})`;
+  dissection.classification = classification;
+
+  return {
+    solved: true,
+    residual: rmsResidual,
+    deepRetried,
+    classification,
+    metrics,
+    dissection,
+  };
+}
+
+function buildAttemptFromParams(params, candidate, layoutT, layoutS, tri, sq, rmsResidual, allowFlip) {
+  const { gT, gS, faceMapping } = candidate;
+  const ptsT = decodePoints(params, layoutT, tri);
+  const ptsS = decodePoints(params, layoutS, sq);
+
+  for (const p of ptsT) {
+    if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) return null;
+  }
+  for (const p of ptsS) {
+    if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) return null;
+  }
 
   const pieces = [];
   for (let idx = 0; idx < faceMapping.length; idx++) {
     const fm = faceMapping[idx];
-    if (fm.flipped && !allowFlip) {
-      return { solved: false, residual: rmsResidual, classification: 'UNREALIZABLE', dissection: null, metrics: null };
-    }
+    const flipped = !!(fm.flipped && allowFlip);
     const fT = gT.faces[fm.tFaceIdx];
     const fS = gS.faces[fm.sFaceIdx];
-    const triPoly = ensureCCW(fT.corners.map((vid) => ptsT[vid]));
+    const rawTriPts = fT.corners.map((vid) => ptsT[vid]);
+    const triPoly = ensureCCW(rawTriPts);
     const sqPolyRaw = fS.corners.map((vid) => ptsS[vid]);
-    const n = fT.corners.length;
-    const s0 = fm.flipped ? ((fm.cornerShift) % n + n) % n : fm.cornerShift % n;
-    const s1 = fm.flipped ? ((fm.cornerShift - 1) % n + n) % n : (fm.cornerShift + 1) % n;
+    if (triPoly.length < 3 || sqPolyRaw.length < 3) return null;
 
-    const tf = rigidTransformFromEdgePair(
-      fT.corners.map((v) => ptsT[v])[0],
-      fT.corners.map((v) => ptsT[v])[1],
-      sqPolyRaw[s0],
-      sqPolyRaw[s1],
-      fm.flipped
-    );
+    const n = fT.corners.length;
+    const s0 = flipped ? ((fm.cornerShift) % n + n) % n : fm.cornerShift % n;
+    const s1 = flipped ? ((fm.cornerShift - 1) % n + n) % n : (fm.cornerShift + 1) % n;
+
+    const a1 = rawTriPts[0];
+    const b1 = rawTriPts[1];
+    const a2 = sqPolyRaw[s0];
+    const b2 = sqPolyRaw[s1];
+
+    let tf;
+    if (dist(a1, b1) < 1e-7 || dist(a2, b2) < 1e-7) {
+      const cT = centroidOfPoints(rawTriPts);
+      const cS = centroidOfPoints(sqPolyRaw);
+      tf = {
+        tx: cS.x - (flipped ? -cT.x : cT.x),
+        ty: cS.y - cT.y,
+        angle: 0,
+        flipped,
+      };
+    } else {
+      tf = rigidTransformFromEdgePair(a1, b1, a2, b2, flipped);
+    }
+    if (!Number.isFinite(tf.tx) || !Number.isFinite(tf.ty) || !Number.isFinite(tf.angle)) return null;
+
     const placed = ensureCCW(transformPolygon(triPoly, tf));
+    for (const p of placed) {
+      if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) return null;
+    }
 
     pieces.push({
       id: idx,
@@ -248,47 +360,35 @@ export function solveGeometricRealization(candidate, options = {}) {
     pieces.map((p) => p.squarePoly),
     sq
   );
-
-  // Verify strict geometric validity: >99.9% square coverage and <0.1% overlap
-  const valid =
-    metrics.coverageRatio > 0.999 &&
-    metrics.overlapRatio < 0.001 &&
-    metrics.overflowArea < 0.002;
-
-  if (!valid) {
-    return {
-      solved: false,
-      residual: Math.max(rmsResidual, metrics.loss),
-      classification: 'UNREALIZABLE',
-      dissection: null,
-      metrics,
-    };
+  if (!Number.isFinite(metrics.coverageRatio) || !Number.isFinite(metrics.overlapRatio)) {
+    return null;
   }
 
-  const classification = classifySolutionAgainstDudeney(pieces);
-
   return {
-    solved: true,
-    residual: rmsResidual,
-    classification,
+    pieces,
     metrics,
     dissection: {
-      id: `solved-${candidate.id || Date.now()}`,
-      name:
-        classification === 'DUDENEY'
-          ? 'Rediscovered: Dudeney (1902)'
-          : classification === 'DUDENEY_MIRROR'
-            ? 'Rediscovered: Dudeney (Mirror)'
-            : `Candidate Solution (${gT.family} → ${gS.family})`,
+      id: `attempt-${candidate.id || Date.now()}`,
+      name: `Near-Miss (${gT.family} → ${gS.family}, res ${rmsResidual.toFixed(3)})`,
       triangle: tri,
       square: sq,
       pieces,
       cuts: extractInternalCutsFromGraph(gT, ptsT),
       isHinged: false,
-      classification,
       residual: rmsResidual,
     },
   };
+}
+
+function centroidOfPoints(pts) {
+  let sx = 0;
+  let sy = 0;
+  for (const p of pts) {
+    sx += p.x;
+    sy += p.y;
+  }
+  const n = Math.max(1, pts.length);
+  return { x: sx / n, y: sy / n };
 }
 
 function buildParamLayout(g, targetPoly, offset) {
@@ -391,12 +491,13 @@ function extractBoundaryOrderPairs(g, layout) {
   return pairs;
 }
 
-function buildInitialSeeds(layoutT, layoutS, gT, gS, linearSolution, count) {
+function buildInitialSeeds(layoutT, layoutS, gT, gS, linearSolution, count, seedOpts = {}) {
+  const { rngSeed = 1337, wideJitter = 0.14, baseParams = null } = seedOpts;
   const total = layoutT.paramCount + layoutS.paramCount;
   const seeds = [];
 
   // Deterministic pseudo-random helper
-  let rng = 1337;
+  let rng = rngSeed >>> 0;
   const rand = () => {
     rng = (rng * 1664525 + 1013904223) >>> 0;
     return rng / 4294967296;
@@ -409,12 +510,26 @@ function buildInitialSeeds(layoutT, layoutS, gT, gS, linearSolution, count) {
   const triCentroid = { x: 1, y: SQRT3 / 3 };
   const sqCentroid = { x: SQ_SIDE / 2, y: SQ_SIDE / 2 };
 
+  const boundarySet = baseParams
+    ? new Set([...layoutT.boundaryParamIndices, ...layoutS.boundaryParamIndices])
+    : null;
+  const localPerturbCount = baseParams ? Math.min(4, count) : 0;
+
   for (let s = 0; s < count; s++) {
     const p = new Float64Array(total);
-    const jitter = s === 0 ? 0.0 : 0.14;
-
-    fillLayoutSeed(p, layoutT, gT, sideHintsT, triCentroid, 0.35, jitter, rand);
-    fillLayoutSeed(p, layoutS, gS, sideHintsS, sqCentroid, 0.25, jitter, rand);
+    if (baseParams && s < localPerturbCount) {
+      for (let j = 0; j < total; j++) {
+        if (boundarySet.has(j)) {
+          p[j] = Math.max(0.04, Math.min(0.96, baseParams[j] + (rand() - 0.5) * 0.12));
+        } else {
+          p[j] = baseParams[j] + (rand() - 0.5) * 0.16;
+        }
+      }
+    } else {
+      const jitter = s === 0 && !baseParams ? 0.0 : wideJitter;
+      fillLayoutSeed(p, layoutT, gT, sideHintsT, triCentroid, 0.35, jitter, rand);
+      fillLayoutSeed(p, layoutS, gS, sideHintsS, sqCentroid, 0.25, jitter, rand);
+    }
     seeds.push(p);
   }
   return seeds;

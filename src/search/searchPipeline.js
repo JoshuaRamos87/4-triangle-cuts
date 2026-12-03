@@ -33,7 +33,7 @@ export class CombinatorialSearchEngine {
       allowCornerCuts: config.allowCornerCuts !== undefined ? !!config.allowCornerCuts : true,
       allowFlip: !!config.allowFlip,
       maxSamplePruned: config.maxSamplePruned || 40,
-      maxSurvivorsStored: config.maxSurvivorsStored || 60,
+      maxSurvivorsStored: config.maxSurvivorsStored || 80,
       shardIndex: config.shardIndex || 0,
       shardCount: config.shardCount || 1,
     };
@@ -114,6 +114,8 @@ export class CombinatorialSearchEngine {
       prunedEDBounds: 0,
       realizationsTested: 0,
       prunedRealization: 0,
+      deepRetriesTriggered: 0,
+      bestNearMissResidual: null,
       verifiedSolutions: 0,
       novelCandidates: 0,
       dudeneyRediscovered: false,
@@ -123,6 +125,7 @@ export class CombinatorialSearchEngine {
     this.verifiedSolutions = [];
     this.seenSolutionKeys = new Set();
     this.survivingTopologies = [];
+    this.seenNearMissKeys = new Set();
     this.samplePruned = [];
 
     // Seed sample pruned cases with a Lemma 14 example if available
@@ -259,6 +262,10 @@ export class CombinatorialSearchEngine {
         allowFlip: this.config.allowFlip,
       });
 
+      if (realized.deepRetried) {
+        this.stats.deepRetriesTriggered++;
+      }
+
       if (realized.solved) {
         const solKey = `${realized.classification}:${gT.family}:${gS.family}:${surv.faceMapping.some((f) => f.flipped) ? 'F' : 'R'}`;
         if (!this.seenSolutionKeys.has(solKey)) {
@@ -284,22 +291,52 @@ export class CombinatorialSearchEngine {
         }
       } else {
         this.stats.prunedRealization++;
-        if (this.survivingTopologies.length < this.config.maxSurvivorsStored) {
-          this.survivingTopologies.push({
-            id: candidate.id,
-            gTFamily: gT.family,
-            gSFamily: gS.family,
-            faceMultiset: gT.faceSideMultiset,
-            vdComponents: surv.vd.components.length,
-            freeEdgeVars: surv.linearSolution.freeCols.length,
-            residual: realized.residual,
-            usesFlip: surv.faceMapping.some((f) => f.flipped),
-            equations: surv.linearSolution.formattedEquations.slice(0, 10),
-            status: 'ALGEBRAICALLY_OPEN_GEOM_FAILED',
-          });
-        }
+        this._recordNearMiss(candidate, surv, realized);
       }
     }
+  }
+
+  _recordNearMiss(candidate, surv, realized) {
+    const cap = this.config.maxSurvivorsStored;
+    if (!Number.isFinite(realized.residual) || cap <= 0) return;
+
+    const list = this.survivingTopologies;
+    if (list.length >= cap && realized.residual >= list[list.length - 1].residual) {
+      return;
+    }
+
+    const { gT, gS } = candidate;
+    const usesFlip = surv.faceMapping.some((f) => f.flipped);
+    const dedupKey = `${gT.family}|${gS.family}|${gT.faceSideMultiset.join(',')}|${usesFlip ? 'F' : 'R'}|${realized.residual.toFixed(4)}`;
+    if (this.seenNearMissKeys.has(dedupKey)) return;
+
+    const attempt = realized.dissection
+      ? { dissection: realized.dissection, metrics: realized.metrics }
+      : (realized._buildAttempt ? realized._buildAttempt() : null);
+
+    this.seenNearMissKeys.add(dedupKey);
+    list.push({
+      id: candidate.id,
+      gTFamily: gT.family,
+      gSFamily: gS.family,
+      faceMultiset: gT.faceSideMultiset,
+      vdComponents: surv.vd.components.length,
+      freeEdgeVars: surv.linearSolution.freeCols.length,
+      residual: realized.residual,
+      deepRetried: !!realized.deepRetried,
+      usesFlip,
+      coverageRatio: attempt?.metrics?.coverageRatio ?? null,
+      overlapRatio: attempt?.metrics?.overlapRatio ?? null,
+      dissection: attempt?.dissection ?? null,
+      equations: surv.linearSolution.formattedEquations.slice(0, 10),
+      status: 'ALGEBRAICALLY_OPEN_GEOM_FAILED',
+    });
+
+    list.sort((a, b) => a.residual - b.residual);
+    if (list.length > cap) {
+      list.length = cap;
+    }
+    this.stats.bestNearMissResidual = list[0]?.residual ?? null;
   }
 
   _recordPrunedSample(entry) {

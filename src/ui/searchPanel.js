@@ -295,7 +295,7 @@ export class SearchPanelController {
       },
       {
         label: 'Stage 5 — 2D Realization Tested',
-        sub: `${st.prunedRealization} non-Euclidean · ${st.verifiedSolutions} verified`,
+        sub: `${st.prunedRealization} non-Euclidean · ${st.deepRetriesTriggered || 0} deep retries · ${st.verifiedSolutions} verified`,
         value: st.realizationsTested,
         max: Math.max(1, st.edSystemsTested),
         color: '#266D5D',
@@ -363,18 +363,38 @@ export class SearchPanelController {
         list.innerHTML = `<div class="catalog-empty">No algebraic survivors recorded yet.</div>`;
         return;
       }
-      for (const s of snap.survivingTopologies) {
+      const sorted = snap.survivingTopologies.slice().sort((a, b) => a.residual - b.residual);
+      for (const s of sorted) {
         const el = document.createElement('div');
-        el.className = 'catalog-item';
+        const hasDissection = !!s.dissection;
+        el.className = `catalog-item${hasDissection ? ' is-clickable' : ''}`;
+        const fitMeta =
+          s.coverageRatio != null && s.overlapRatio != null
+            ? ` · fit ${(s.coverageRatio * 100).toFixed(1)}% · overlap ${(s.overlapRatio * 100).toFixed(1)}%`
+            : '';
+        const flipMeta = typeof s.usesFlip === 'boolean' ? ` · ${s.usesFlip ? 'Flipped' : 'Rigid'}` : '';
+        const pill = hasDissection
+          ? s.deepRetried
+            ? `<span class="verdict-pill ${s.residual < 0.25 ? 'is-warn' : 'is-neutral'}">Deep Retried · Inspect →</span>`
+            : '<span class="verdict-pill is-neutral">Inspect →</span>'
+          : '<span class="verdict-pill is-neutral">No 2D Closure</span>';
+
         el.innerHTML = `
           <div>
             <div class="catalog-item-title">${s.gTFamily} → ${s.gSFamily} <span class="mono-meta">faces [${s.faceMultiset.join(',')}]</span></div>
             <div class="catalog-item-meta mono">
-              Passed Lemma 14, 𝒱𝒟 Lemma 18 (${s.vdComponents} comps), and ℰ𝒟 Q(3^¼) (${s.freeEdgeVars} free edge vars) · LM closure residual: ${s.residual.toFixed(4)}
+              Passed Lemma 14, 𝒱𝒟 Lemma 18 (${s.vdComponents} comps), ℰ𝒟 Q(3^¼) (${s.freeEdgeVars} free) · LM residual: ${s.residual.toFixed(4)}${fitMeta}${flipMeta}
             </div>
           </div>
-          <span class="verdict-pill is-neutral">No 2D Closure</span>
+          ${pill}
         `;
+        if (hasDissection) {
+          el.addEventListener('click', () => {
+            if (this.callbacks.onInspectDissection) {
+              this.callbacks.onInspectDissection(s.dissection);
+            }
+          });
+        }
         list.appendChild(el);
       }
       return;
