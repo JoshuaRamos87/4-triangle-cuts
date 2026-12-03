@@ -146,6 +146,8 @@ export function createDudeneyDissection({ mirrored = false } = {}) {
     transform: transforms[idx],
   }));
 
+  const targetAngle = Math.atan2(Math.sin(globalAlign.angle), Math.cos(globalAlign.angle));
+
   return {
     id: mirrored ? 'dudeney-mirror' : 'dudeney-classic',
     name: mirrored ? "Dudeney's Dissection (Mirror)" : "Dudeney's 1902 Dissection",
@@ -161,13 +163,68 @@ export function createDudeneyDissection({ mirrored = false } = {}) {
     getHingedFrame: (t) => {
       const clamped = Math.max(0, Math.min(1, t));
       const rawFrame = computeRawHingedPolygons(rawPieces, hinges, clamped, mirrored);
-      // Smoothly interpolate global rotation/centering from triangle frame to canonical square frame
-      return rawFrame.map((poly, idx) => ({
-        id: idx,
-        color: PIECE_COLORS[idx],
-        name: PIECE_NAMES[idx],
-        poly,
-      }));
+      const sgn = mirrored ? -1 : 1;
+      const rawHinges = {
+        D: { x: hinges.D.x, y: hinges.D.y },
+        E: { x: hinges.E.x, y: hinges.E.y },
+        F: rotatePoint(hinges.F, sgn * Math.PI * clamped, hinges.E),
+      };
+
+      const ang = targetAngle * clamped;
+      const origin = { x: 0, y: 0 };
+      const rotPolys = rawFrame.map((poly) => poly.map((p) => rotatePoint(p, ang, origin)));
+      const rotHinges = {
+        D: rotatePoint(rawHinges.D, ang, origin),
+        E: rotatePoint(rawHinges.E, ang, origin),
+        F: rotatePoint(rawHinges.F, ang, origin),
+      };
+
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (const poly of rotPolys) {
+        for (const p of poly) {
+          if (p.x < minX) minX = p.x;
+          if (p.x > maxX) maxX = p.x;
+          if (p.y < minY) minY = p.y;
+          if (p.y > maxY) maxY = p.y;
+        }
+      }
+
+      const boxCx = (minX + maxX) / 2;
+      const boxCy = (minY + maxY) / 2;
+      const dx = s / 2 - boxCx;
+      const dy = s / 2 - boxCy;
+
+      const alignedPolys = rotPolys.map((poly) =>
+        poly.map((p) => ({ x: p.x + dx, y: p.y + dy }))
+      );
+      const alignedHinges = {
+        D: { x: rotHinges.D.x + dx, y: rotHinges.D.y + dy },
+        E: { x: rotHinges.E.x + dx, y: rotHinges.E.y + dy },
+        F: { x: rotHinges.F.x + dx, y: rotHinges.F.y + dy },
+      };
+
+      return {
+        pieces: alignedPolys.map((poly, idx) => ({
+          id: idx,
+          color: PIECE_COLORS[idx],
+          name: PIECE_NAMES[idx],
+          poly,
+        })),
+        hinges: alignedHinges,
+        bounds: {
+          minX: minX + dx,
+          maxX: maxX + dx,
+          minY: minY + dy,
+          maxY: maxY + dy,
+          cx: s / 2,
+          cy: s / 2,
+          spanX: maxX - minX,
+          spanY: maxY - minY,
+        },
+      };
     },
   };
 }

@@ -596,10 +596,14 @@ export class WorkbenchCanvas {
     ctx.font = '600 11.5px "IBM Plex Mono", monospace';
     ctx.textAlign = 'left';
     ctx.fillText('EQUILATERAL TRIANGLE  T  (a = 2, area = √3)', 28, 34);
-    const rightTitle =
-      this.mode === 'dudeney' && this.dissection.isHinged && this.morphT > 0.001 && this.morphT < 0.999
-        ? `HINGED MORPH  T → S  (${Math.round(this.morphT * 100)}%)`
-        : 'EQUAL-AREA SQUARE  S  (s = 3^¼ ≈ 1.3161)';
+    let rightTitle = 'EQUAL-AREA SQUARE  S  (s = 3^¼ ≈ 1.3161)';
+    if (this.mode === 'dudeney' && this.dissection.isHinged) {
+      if (this.morphT <= 0.001) {
+        rightTitle = 'HINGED MORPH  (0% — TRIANGLE T)';
+      } else if (this.morphT < 0.999) {
+        rightTitle = `HINGED MORPH  T → S  (${Math.round(this.morphT * 100)}%)`;
+      }
+    }
     ctx.fillText(rightTitle, this.width / 2 + 28, 34);
 
     // --- LEFT STAGE: Triangle T ---
@@ -688,35 +692,57 @@ export class WorkbenchCanvas {
   _renderSquareStage(ctx) {
     const sq = this.dissection.square || createEqualAreaSquare(TRI_SIDE);
 
-    // If Dudeney hinged morph is in motion (0 < morphT < 1), render continuous hinged motion!
-    if (this.mode === 'dudeney' && this.dissection.isHinged && this.morphT < 0.999) {
+    // Unified Dudeney hinged rendering across all morphT in [0, 1] so t -> 1 lands seamlessly on S
+    if (this.mode === 'dudeney' && this.dissection.isHinged) {
       const frame = this.dissection.getHingedFrame(this.morphT);
-      // Auto-fit bounding box cleanly inside the right viewport so mid-swing never clips
-      const allPts = frame.flatMap((f) => f.poly);
-      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-      for (const p of allPts) {
-        if (p.x < minX) minX = p.x;
-        if (p.x > maxX) maxX = p.x;
-        if (p.y < minY) minY = p.y;
-        if (p.y > maxY) maxY = p.y;
-      }
-      const boxCx = (minX + maxX) / 2;
-      const boxCy = (minY + maxY) / 2;
-      const spanX = Math.max(0.5, maxX - minX);
-      const spanY = Math.max(0.5, maxY - minY);
       const availW = this.width / 2 - 56;
       const availH = this.height - 96;
+      const spanX = Math.max(0.5, frame.bounds.spanX);
+      const spanY = Math.max(0.5, frame.bounds.spanY);
       const dynScale = Math.min(this.sqView.scale, availW / spanX, availH / spanY);
 
       const toRight = (p) => ({
-        x: this.sqView.cx + (p.x - boxCx) * dynScale,
-        y: this.sqView.cy - (p.y - boxCy) * dynScale,
+        x: this.sqView.cx + (p.x - frame.bounds.cx) * dynScale,
+        y: this.sqView.cy - (p.y - frame.bounds.cy) * dynScale,
       });
 
-      for (let i = 0; i < frame.length; i++) {
-        const f = frame[i];
+      const isComplete = this.morphT >= 0.999;
+      const sqCanvas = sq.map(toRight);
+
+      // Target Square S backdrop / dashed arrival guide
+      ctx.save();
+      ctx.beginPath();
+      sqCanvas.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+      ctx.closePath();
+      if (isComplete) {
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fill();
+      } else {
+        ctx.globalAlpha = 0.35 + 0.55 * this.morphT;
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fill();
+        ctx.globalAlpha = 0.45 + 0.4 * this.morphT;
+        ctx.strokeStyle = '#C9BFAF';
+        ctx.lineWidth = 1.4;
+        ctx.setLineDash([5, 4]);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // Draw the 4 hinged pieces smoothly
+      for (let i = 0; i < frame.pieces.length; i++) {
+        const f = frame.pieces[i];
+        const isSelected = i === this.selectedPieceIdx;
         const pts = f.poly.map(toRight);
-        this._fillPolygon(ctx, pts, f.color, 0.28, f.color, 1.8);
+        this._fillPolygon(
+          ctx,
+          pts,
+          f.color,
+          isSelected ? 0.42 : 0.26,
+          isSelected ? '#181C22' : f.color,
+          isSelected ? 2.4 : 1.6
+        );
+
         const c = toRight(polygonCentroid(f.poly));
         ctx.fillStyle = '#181C22';
         ctx.font = '600 12px "IBM Plex Mono", monospace';
@@ -725,14 +751,19 @@ export class WorkbenchCanvas {
         ctx.fillText(`P${i + 1}`, c.x, c.y);
       }
 
-      // Draw live moving hinges D, E, F'
-      if (this.showHinges && this.dissection.hinges) {
-        const h = this.dissection.hinges;
-        const sgn = this.dissection.mirrored ? -1 : 1;
-        const movingF = rotatePoint(h.F, sgn * Math.PI * this.morphT, h.E);
-        this._drawHingePin(ctx, toRight(h.D), 'D');
-        this._drawHingePin(ctx, toRight(h.E), 'E');
-        this._drawHingePin(ctx, toRight(movingF), 'F');
+      if (isComplete) {
+        this._strokePolygon(ctx, sqCanvas, '#181C22', 2.2);
+        if (this.showVertices && this.cutGraphS) {
+          for (const v of this.cutGraphS.vertices) {
+            this._drawVertexBadge(ctx, toRight(v), v.type, v.label);
+          }
+        }
+      }
+
+      if (this.showHinges && frame.hinges) {
+        this._drawHingePin(ctx, toRight(frame.hinges.D), 'D');
+        this._drawHingePin(ctx, toRight(frame.hinges.E), 'E');
+        this._drawHingePin(ctx, toRight(frame.hinges.F), 'F');
       }
       return;
     }
