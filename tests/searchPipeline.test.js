@@ -1,0 +1,77 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { enumerateCutGraphs } from '../src/search/skeletonEnumerator.js';
+import { CombinatorialSearchEngine } from '../src/search/searchPipeline.js';
+import { ParametricSearchEngine } from '../src/search/parametricExplorer.js';
+
+describe('Automated 4-Piece Search Pipeline', () => {
+  it('enumerates non-empty canonical cut graphs and detects Lemma 14 violations', () => {
+    const gT = enumerateCutGraphs('T', { families: ['H-TREE', 'CROSS-X'], includeLemma14Violations: true });
+    const gS = enumerateCutGraphs('S', { families: ['H-TREE', 'CROSS-X'] });
+    assert.ok(gT.length > 0);
+    assert.ok(gS.length > 0);
+    assert.ok(gT.some((g) => g.violatesLemma14), 'Should detect Lemma 14 violations for Stage 1 pruning');
+    assert.ok(gT.some((g) => !g.violatesLemma14), 'Should produce valid Lemma 14 graphs');
+  });
+
+  it('GOLDEN SELF-CHECK: organically enumerates, survives pruning, and rediscovers Dudeney 1902 dissection', () => {
+    const engine = new CombinatorialSearchEngine({
+      families: ['H-TREE', 'CROSS-X'],
+      maxSubdivisions: 0,
+      allowFlip: false,
+    });
+    const snap = engine.runToCompletion();
+
+    assert.equal(snap.stats.done, true);
+    assert.ok(snap.stats.prunedLemma14 > 0, 'Stage 1 Lemma 14 should prune pairs');
+    assert.ok(snap.stats.prunedMultiset > 0, 'Stage 2 face multiset should prune pairs');
+    assert.ok(snap.stats.prunedVD > 0, 'Stage 3 VD/Lemma 18 should prune assignments');
+    assert.equal(snap.stats.dudeneyRediscovered, true, 'Engine must organically rediscover Dudeney!');
+    assert.ok(snap.verifiedSolutions.length >= 1, 'At least one verified solution expected');
+
+    const dud = snap.verifiedSolutions.find(
+      (s) => s.classification === 'DUDENEY' || s.classification === 'DUDENEY_MIRROR'
+    );
+    assert.ok(dud, 'Verified Dudeney solution should be present');
+    assert.ok(dud.coverageRatio > 0.999, `Expected >99.9% coverage, got ${dud.coverageRatio}`);
+    assert.ok(dud.overlapRatio < 0.001, `Expected <0.1% overlap, got ${dud.overlapRatio}`);
+    assert.equal(dud.usesFlip, false);
+  });
+
+  it('relaxes matching search when allowFlip is enabled', () => {
+    const strictEngine = new CombinatorialSearchEngine({
+      families: ['H-TREE', 'CROSS-X'],
+      maxSubdivisions: 0,
+      allowFlip: false,
+    });
+    const flipEngine = new CombinatorialSearchEngine({
+      families: ['H-TREE', 'CROSS-X'],
+      maxSubdivisions: 0,
+      allowFlip: true,
+    });
+
+    const strictSnap = strictEngine.step(200);
+    const flipSnap = flipEngine.step(200);
+
+    assert.ok(
+      flipSnap.stats.edSystemsTested > strictSnap.stats.edSystemsTested,
+      `Allowing flips must yield more VD-valid ED systems (${flipSnap.stats.edSystemsTested} vs ${strictSnap.stats.edSystemsTested})`
+    );
+    assert.ok(
+      flipSnap.survivingTopologies.some((t) => t.usesFlip),
+      'Allowing flips must explore reflected matching candidates'
+    );
+  });
+
+  it('Parametric explorer reproduces exact 100% fit at delta=0 and lower fit under perturbation', () => {
+    const param = new ParametricSearchEngine({ maxSamples: 30, allowFlip: false });
+    const snap = param.step(30);
+    assert.equal(snap.stats.done, true);
+    assert.ok(snap.rigidityCurve.length >= 20);
+    const zeroPt = snap.rigidityCurve.find((p) => Math.abs(p.delta) < 1e-6);
+    assert.ok(zeroPt, 'Rigidity curve must include delta = 0');
+    assert.ok(zeroPt.coverage > 0.9999, `Expected 100% coverage at delta=0, got ${zeroPt.coverage}`);
+    assert.ok(snap.topCandidates.length > 0);
+  });
+});

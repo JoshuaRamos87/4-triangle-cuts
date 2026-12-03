@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>4-Triangle Cuts — Dudeney Dissection Lab &amp; Automated 4-Piece Search</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'%3E%3Cpolygon points='14,3 25,23 3,23' fill='%23FAF8F4' stroke='%23181C22' stroke-width='2' stroke-linejoin='round'/%3E%3Cline x1='8.5' y1='13' x2='19.5' y2='23' stroke='%23C64A27' stroke-width='2'/%3E%3Cline x1='19.5' y1='13' x2='15.3' y2='19.2' stroke='%2325527A' stroke-width='2'/%3E%3Cline x1='8.8' y1='23' x2='12.6' y2='16.8' stroke='%23266D5D' stroke-width='2'/%3E%3C/svg%3E" />
+  <meta name="description" content="Interactive geometric dissection workbench, live Demaine-Kamata-Uehara vertex and edge matching diagrams, and a browser-based automated 4-piece triangle-to-square dissection search engine." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles/main.css" />
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 28 28" width="26" height="26">
+          <polygon points="14,3 25,23 3,23" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" />
+          <line x1="8.5" y1="13" x2="19.5" y2="23" stroke="#C64A27" stroke-width="1.7" />
+          <line x1="19.5" y1="13" x2="15.3" y2="19.2" stroke="#25527A" stroke-width="1.7" />
+          <line x1="8.8" y1="23" x2="12.6" y2="16.8" stroke="#266D5D" stroke-width="1.7" />
+        </svg>
+      </div>
+      <div>
+        <h1 class="brand-title">4-Triangle Cuts</h1>
+        <p class="brand-subtitle">Haberdasher's Puzzle Lab &amp; Matching-Diagram Search</p>
+      </div>
+    </div>
+
+    <nav class="mode-nav" role="tablist" aria-label="Workspace modes">
+      <button id="tab-workbench" class="nav-tab is-active" role="tab" aria-selected="true" data-view="workbench">
+        Workbench
+      </button>
+      <button id="tab-diagrams" class="nav-tab" role="tab" aria-selected="false" data-view="diagrams">
+        Matching Diagrams
+      </button>
+      <button id="tab-search" class="nav-tab" role="tab" aria-selected="false" data-view="search">
+        4-Piece Search
+      </button>
+    </nav>
+
+    <div class="header-actions">
+      <label class="rule-toggle" for="global-allow-flip" title="Classic Dudeney and Demaine–Kamata–Uehara forbid flipping pieces over. Enable to explore reflected dissections.">
+        <input type="checkbox" id="global-allow-flip" />
+        <span class="toggle-track" aria-hidden="true"></span>
+        <span class="toggle-label">Allow Flipping</span>
+      </label>
+      <button id="btn-load-dudeney" class="btn btn-secondary" type="button">
+        Reset Dudeney
+      </button>
+    </div>
+  </header>
+
+  <main class="app-main">
+    <!-- ===================================================== -->
+    <!-- VIEW 1: INTERACTIVE DISSECTION WORKBENCH              -->
+    <!-- ===================================================== -->
+    <section id="view-workbench" class="workspace-view is-active" aria-labelledby="tab-workbench">
+      <div class="workbench-layout">
+        <div class="stage-column">
+          <div class="stage-toolbar">
+            <div class="segmented" role="group" aria-label="Workbench mode">
+              <button id="wb-mode-dudeney" class="seg-btn is-active" type="button">Dudeney Reference</button>
+              <button id="wb-mode-sandbox" class="seg-btn" type="button">Custom Cut Sandbox</button>
+            </div>
+
+            <div class="stage-toolbar-right">
+              <span id="wb-active-title" class="active-badge">Dudeney's 1902 Dissection</span>
+              <label class="inline-check" for="wb-show-vertices">
+                <input type="checkbox" id="wb-show-vertices" checked />
+                <span>Vertex Types (T1–T6)</span>
+              </label>
+              <label class="inline-check" for="wb-show-hinges">
+                <input type="checkbox" id="wb-show-hinges" checked />
+                <span>Hinges</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="canvas-shell">
+            <canvas id="workbench-canvas" width="960" height="560"></canvas>
+            <div id="canvas-hint" class="canvas-hint">
+              Scrub the hinged morph slider below or switch to Custom Cut Sandbox to slice T yourself.
+            </div>
+          </div>
+
+          <!-- Hinged Animation Bar (visible in Dudeney / Hinged mode) -->
+          <div id="hinged-controls-bar" class="hinged-bar">
+            <button id="btn-play-morph" class="btn btn-primary" type="button">Play Morph</button>
+            <div class="slider-group">
+              <span class="mono-label">Triangle T</span>
+              <input id="morph-slider" type="range" min="0" max="1000" value="0" aria-label="Hinged morph progress" />
+              <span class="mono-label">Square S</span>
+            </div>
+            <span id="morph-pct" class="mono-readout">0%</span>
+            <label class="inline-check" for="wb-mirror-toggle">
+              <input type="checkbox" id="wb-mirror-toggle" />
+              <span>Mirror Image</span>
+            </label>
+          </div>
+
+          <!-- Sandbox Tool Bar (visible in Custom Cut Sandbox mode) -->
+          <div id="sandbox-controls-bar" class="sandbox-bar is-hidden">
+            <div class="segmented" role="group" aria-label="Sandbox tool">
+              <button id="tool-cut" class="seg-btn is-active" type="button">Draw Straight Cut</button>
+              <button id="tool-arrange" class="seg-btn" type="button">Move &amp; Rotate Pieces</button>
+            </div>
+            <div class="sandbox-actions">
+              <button id="btn-undo-cut" class="btn btn-ghost" type="button">Undo Cut</button>
+              <button id="btn-clear-cuts" class="btn btn-ghost" type="button">Clear</button>
+              <button id="btn-seed-dudeney-cuts" class="btn btn-ghost" type="button">Load Dudeney Cuts</button>
+              <button id="btn-flip-piece" class="btn btn-ghost" type="button" disabled title="Enable Allow Flipping in header to reflect pieces">Flip Selected</button>
+              <button id="btn-optimize-fit" class="btn btn-primary" type="button">Optimize Fit</button>
+            </div>
+          </div>
+        </div>
+
+        <aside class="inspector-rail">
+          <div class="panel-card">
+            <h2 class="panel-heading">Geometric Verification</h2>
+            <div class="metric-grid">
+              <div class="metric-cell">
+                <span class="metric-label">Pieces</span>
+                <span id="metric-pieces" class="metric-value mono">4</span>
+              </div>
+              <div class="metric-cell">
+                <span class="metric-label">Square Fit</span>
+                <span id="metric-coverage" class="metric-value mono">100.00%</span>
+              </div>
+              <div class="metric-cell">
+                <span class="metric-label">Overlap</span>
+                <span id="metric-overlap" class="metric-value mono">0.00%</span>
+              </div>
+              <div class="metric-cell">
+                <span class="metric-label">Side Ratio s/a</span>
+                <span class="metric-value mono">3^¼ / 2</span>
+              </div>
+            </div>
+            <p class="panel-note">
+              Triangle side <span class="mono">a = 2</span> (area <span class="mono">√3 ≈ 1.7321</span>),
+              equal-area square side <span class="mono">s = 3^¼ ≈ 1.3161</span>.
+            </p>
+          </div>
+
+          <div class="panel-card">
+            <h2 class="panel-heading">Cut Graph Vertex Types</h2>
+            <p class="panel-note">Classification per Demaine, Kamata &amp; Uehara (arXiv:2412.03865):</p>
+            <div id="vertex-type-table" class="vtype-table"></div>
+          </div>
+
+          <div class="panel-card">
+            <h2 class="panel-heading">Piece Inventory</h2>
+            <div id="piece-inventory" class="piece-list"></div>
+            <button id="btn-jump-diagrams" class="btn btn-secondary btn-full" type="button">
+              Inspect Matching Diagrams →
+            </button>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ===================================================== -->
+    <!-- VIEW 2: VERTEX & EDGE MATCHING DIAGRAMS               -->
+    <!-- ===================================================== -->
+    <section id="view-diagrams" class="workspace-view" aria-labelledby="tab-diagrams">
+      <div class="diagrams-header-strip">
+        <div>
+          <h2 class="section-title">Matching Diagrams (<span class="mono">𝒱𝒟</span> &amp; <span class="mono">ℰ𝒟</span>)</h2>
+          <p class="section-lead">
+            Discrete bipartite correspondences between cut graphs <span class="mono">G_T</span> and <span class="mono">G_S</span>.
+            Hover any node or piece link to cross-highlight the exact geometry.
+          </p>
+        </div>
+        <div id="diagram-status-badges" class="status-badges"></div>
+      </div>
+
+      <div class="diagrams-reference-row">
+        <div class="panel-card mini-graph-card">
+          <div class="card-header-row">
+            <h3 class="panel-heading">Triangle Cut Graph <span class="mono">G_T</span></h3>
+            <span id="gt-summary" class="mono-meta"></span>
+          </div>
+          <svg id="svg-gt-mini" viewBox="0 0 320 230" class="mini-graph-svg"></svg>
+        </div>
+
+        <div class="panel-card mini-graph-card">
+          <div class="card-header-row">
+            <h3 class="panel-heading">Square Cut Graph <span class="mono">G_S</span></h3>
+            <span id="gs-summary" class="mono-meta"></span>
+          </div>
+          <svg id="svg-gs-mini" viewBox="0 0 320 230" class="mini-graph-svg"></svg>
+        </div>
+
+        <div class="panel-card legend-card">
+          <h3 class="panel-heading">Six Vertex Types</h3>
+          <div id="diagram-legend" class="legend-grid"></div>
+          <div id="hover-readout" class="hover-readout">
+            Hover a node or link below to inspect angle weights ω(v) and edge lengths.
+          </div>
+        </div>
+      </div>
+
+      <div class="diagrams-main-grid">
+        <div class="panel-card diagram-card">
+          <div class="card-header-row">
+            <h3 class="panel-heading">Vertex Matching Diagram <span class="mono">𝒱𝒟</span></h3>
+            <span id="vd-lemma18-pill" class="verdict-pill">Lemma 18: Pass</span>
+          </div>
+          <p class="panel-note">
+            Links represent piece corners. Every connected component must conserve total angle weight
+            and contain {0, 3} corners of T and an even number of corners of S.
+          </p>
+          <div class="svg-scroll-frame">
+            <svg id="svg-vd" viewBox="0 0 560 420" class="matching-svg"></svg>
+          </div>
+        </div>
+
+        <div class="panel-card diagram-card">
+          <div class="card-header-row">
+            <h3 class="panel-heading">Edge Matching Diagram <span class="mono">ℰ𝒟</span></h3>
+            <span id="ed-solver-pill" class="verdict-pill">Q(3^¼) System: Consistent</span>
+          </div>
+          <p class="panel-note">
+            Links represent piece sides. Virtual nodes denote sides spanning Type 6 flat vertices;
+            paths through degree-2 nodes force equal edge lengths.
+          </p>
+          <div class="svg-scroll-frame">
+            <svg id="svg-ed" viewBox="0 0 560 420" class="matching-svg"></svg>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel-card equations-card">
+        <div class="card-header-row">
+          <h3 class="panel-heading">Derived Linear System over <span class="mono">ℚ(3^¼)</span> (RREF)</h3>
+          <span id="ed-dof-meta" class="mono-meta"></span>
+        </div>
+        <div id="equations-list" class="equations-grid mono"></div>
+      </div>
+    </section>
+
+    <!-- ===================================================== -->
+    <!-- VIEW 3: AUTOMATED 4-PIECE SEARCH ENGINE               -->
+    <!-- ===================================================== -->
+    <section id="view-search" class="workspace-view" aria-labelledby="tab-search">
+      <div class="search-layout">
+        <aside class="search-sidebar">
+          <div class="panel-card">
+            <h2 class="panel-heading">Search Engine Mode</h2>
+            <div class="segmented segmented-vertical" role="group" aria-label="Search mode">
+              <button id="search-mode-comb" class="seg-btn is-active" type="button">
+                Combinatorial Matching-Diagram Enumerator
+              </button>
+              <button id="search-mode-param" class="seg-btn" type="button">
+                Parametric Continuous Explorer
+              </button>
+            </div>
+          </div>
+
+          <div id="comb-options-card" class="panel-card">
+            <h2 class="panel-heading">4-Face Planar Skeletons</h2>
+            <div id="family-checkboxes" class="checkbox-stack"></div>
+
+            <div class="control-row">
+              <label for="select-subdiv" class="control-label">Subdivision Depth (Paired Vertices)</label>
+              <select id="select-subdiv" class="select-input">
+                <option value="0" selected>k = 0 (Straight polygonal cuts)</option>
+                <option value="1">k = 1 (Allow 1 bent/indented edge)</option>
+              </select>
+            </div>
+          </div>
+
+          <div id="param-options-card" class="panel-card is-hidden">
+            <h2 class="panel-heading">Continuous Sampling</h2>
+            <div class="control-row">
+              <label for="input-param-samples" class="control-label">Sample Count</label>
+              <input id="input-param-samples" class="text-input mono" type="number" min="50" max="1000" step="50" value="240" />
+            </div>
+            <p class="panel-note">
+              First 25 samples sweep a continuous perturbation δ ∈ [−0.18, +0.18] around Dudeney's cuts
+              to chart geometric rigidity, followed by randomized 3-cut family exploration.
+            </p>
+          </div>
+
+          <div class="panel-card">
+            <h2 class="panel-heading">Execution (Web Worker)</h2>
+            <div class="worker-controls">
+              <button id="btn-search-start" class="btn btn-primary" type="button">Start Search</button>
+              <button id="btn-search-pause" class="btn btn-secondary" type="button" disabled>Pause</button>
+              <button id="btn-search-step" class="btn btn-ghost" type="button">Step</button>
+              <button id="btn-search-reset" class="btn btn-ghost" type="button">Reset</button>
+            </div>
+
+            <div class="progress-wrap">
+              <div class="progress-header">
+                <span id="search-status-text" class="mono-label">Ready</span>
+                <span id="search-progress-pct" class="mono-label">0%</span>
+              </div>
+              <div class="progress-track">
+                <div id="search-progress-fill" class="progress-fill" style="width: 0%"></div>
+              </div>
+            </div>
+
+            <div class="io-controls">
+              <button id="btn-export-json" class="btn btn-ghost" type="button">Export JSON</button>
+              <label class="btn btn-ghost file-btn" for="input-import-json">
+                Import JSON
+                <input id="input-import-json" type="file" accept="application/json" hidden />
+              </label>
+            </div>
+          </div>
+        </aside>
+
+        <div class="search-main">
+          <!-- Combinatorial Telemetry View -->
+          <div id="comb-results-wrap">
+            <div class="panel-card">
+              <div class="card-header-row">
+                <h2 class="panel-heading">Multi-Stage Algebraic Pruning Funnel</h2>
+                <span id="golden-check-badge" class="verdict-pill is-neutral">Golden Check: Pending</span>
+              </div>
+              <div id="pruning-funnel" class="funnel-list"></div>
+            </div>
+
+            <div class="panel-card catalog-card">
+              <div class="card-header-row">
+                <div class="catalog-tabs" role="tablist">
+                  <button id="cat-tab-verified" class="cat-tab is-active" data-cat="verified" type="button">
+                    Verified Solutions (<span id="count-verified">0</span>)
+                  </button>
+                  <button id="cat-tab-survivors" class="cat-tab" data-cat="survivors" type="button">
+                    Algebraic Survivors (<span id="count-survivors">0</span>)
+                  </button>
+                  <button id="cat-tab-pruned" class="cat-tab" data-cat="pruned" type="button">
+                    Pruned Witnesses (<span id="count-pruned">0</span>)
+                  </button>
+                </div>
+                <span id="rule-mode-indicator" class="mono-meta">Rule: Rigid (No Flip)</span>
+              </div>
+              <div id="catalog-list" class="catalog-list"></div>
+            </div>
+          </div>
+
+          <!-- Parametric Telemetry View -->
+          <div id="param-results-wrap" class="is-hidden">
+            <div class="panel-card">
+              <div class="card-header-row">
+                <h2 class="panel-heading">Dudeney Rigidity Profile (Coverage vs. Cut Perturbation δ)</h2>
+                <span id="param-best-badge" class="mono-meta">Best fit: —</span>
+              </div>
+              <svg id="svg-rigidity" viewBox="0 0 640 200" class="rigidity-svg"></svg>
+            </div>
+
+            <div class="panel-card catalog-card">
+              <div class="card-header-row">
+                <h2 class="panel-heading">Top Continuous 4-Piece Samples</h2>
+                <span id="param-count-meta" class="mono-meta">0 tested</span>
+              </div>
+              <div id="param-candidates-list" class="catalog-list"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="src/ui/app.js"></script>
+</body>
+</html>

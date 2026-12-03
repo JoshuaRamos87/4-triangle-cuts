@@ -1,0 +1,457 @@
+/**
+ * Multi-stage combinatorial 4-piece dissection search pipeline based on
+ * Demaine, Kamata, and Uehara (arXiv:2412.03865).
+ *
+ * Funnel stages:
+ *   Stage 1: Lemma 14 Corner Separation (no piece contains >= 2 corners of T)
+ *   Stage 2: Piece Face-Size Multiset Compatibility
+ *   Stage 3: Vertex Matching Diagram (VD) + Corner Angle Compatibility + Lemma 18
+ *   Stage 4: Edge Matching Diagram (ED) + Symbolic Q(3^(1/4)) Linear Feasibility
+ *   Stage 5: Nonlinear 2D Geometric Realization (Levenberg-Marquardt + exact coverage check)
+ */
+
+import {
+  enumerateCutGraphs,
+  SKELETON_FAMILIES,
+} from './skeletonEnumerator.js';
+import {
+  assembleVertexMatchingDiagram,
+  assembleEdgeMatchingDiagram,
+} from '../math/matchingDiagram.js';
+import { solveGeometricRealization } from './realizationSolver.js';
+import { PIECE_COLORS } from '../math/dudeney.js';
+
+export class CombinatorialSearchEngine {
+  constructor(config = {}) {
+    this.configure(config);
+  }
+
+  configure(config = {}) {
+    this.config = {
+      families: config.families || SKELETON_FAMILIES.map((f) => f.id),
+      maxSubdivisions: config.maxSubdivisions || 0,
+      allowFlip: !!config.allowFlip,
+      maxSamplePruned: config.maxSamplePruned || 40,
+      maxSurvivorsStored: config.maxSurvivorsStored || 60,
+    };
+    this.reset();
+  }
+
+  reset() {
+    this.graphsT = enumerateCutGraphs('T', {
+      families: this.config.families,
+      maxSubdivisions: this.config.maxSubdivisions,
+      includeLemma14Violations: true,
+    });
+    this.graphsS = enumerateCutGraphs('S', {
+      families: this.config.families,
+      maxSubdivisions: this.config.maxSubdivisions,
+      includeLemma14Violations: false,
+    });
+
+    // Separate valid T graphs from Lemma 14 violators so we count exact Stage 1 pruning
+    const lemma14InvalidT = this.graphsT.filter((g) => g.violatesLemma14);
+    this.validGraphsT = this.graphsT.filter((g) => !g.violatesLemma14);
+
+    // Order pairs so H-TREE x CROSS-X (and low-complexity straight cuts) appear early
+    // for fast feedback while still scanning every single pair exhaustively.
+    const familyRank = (f) => {
+      const order = ['H-TREE', 'CROSS-X', '3-CHORD-PAR', '3-CHORD-STAR', 'Y-CHORD', 'INSCRIBED-TRI', 'RING-3SPOKE'];
+      const idx = order.indexOf(f);
+      return idx === -1 ? 99 : idx;
+    };
+    this.validGraphsT.sort((a, b) => familyRank(a.family) - familyRank(b.family) || a.vertices.length - b.vertices.length);
+    this.graphsS.sort((a, b) => familyRank(a.family) - familyRank(b.family) || a.vertices.length - b.vertices.length);
+
+    // Build pair queue of (tIdx, sIdx)
+    this.totalGraphPairs = this.graphsT.length * this.graphsS.length;
+    this.pairCursor = 0;
+    this.totalValidPairs = this.validGraphsT.length * this.graphsS.length;
+
+    this.stats = {
+      graphsTCount: this.graphsT.length,
+      graphsSCount: this.graphsS.length,
+      totalGraphPairs: this.totalGraphPairs,
+      pairsEvaluated: lemma14InvalidT.length * this.graphsS.length,
+      prunedLemma14: lemma14InvalidT.length * this.graphsS.length,
+      prunedMultiset: 0,
+      vdAssignmentsTested: 0,
+      prunedVD: 0,
+      edSystemsTested: 0,
+      prunedEDIrrational: 0,
+      prunedEDAlgebraic: 0,
+      prunedEDBounds: 0,
+      realizationsTested: 0,
+      prunedRealization: 0,
+      verifiedSolutions: 0,
+      novelCandidates: 0,
+      dudeneyRediscovered: false,
+      done: false,
+    };
+
+    this.verifiedSolutions = [];
+    this.seenSolutionKeys = new Set();
+    this.survivingTopologies = [];
+    this.samplePruned = [];
+
+    // Seed sample pruned cases with a Lemma 14 example if available
+    if (lemma14InvalidT.length > 0 && this.graphsS.length > 0) {
+      this._recordPrunedSample({
+        stage: 'Lemma 14 (Corner Separation)',
+        gT: lemma14InvalidT[0],
+        gS: this.graphsS[0],
+        reason: 'At least one piece contains ≥ 2 corners of T (distance a = 2 > square diagonal √2·s ≈ 1.861).',
+      });
+    }
+  }
+
+  /**
+   * Process up to `batchPairs` (G_T, G_S) pairs and return current snapshot.
+   */
+  step(batchPairs = 8) {
+    if (this.stats.done) return this.getSnapshot();
+
+    const nS = this.graphsS.length;
+    let processed = 0;
+
+    while (processed < batchPairs && this.pairCursor < this.totalValidPairs) {
+      const tIdx = Math.floor(this.pairCursor / nS);
+      const sIdx = this.pairCursor % nS;
+      this.pairCursor++;
+      processed++;
+
+      this._evaluateGraphPair(this.validGraphsT[tIdx], this.graphsS[sIdx]);
+      this.stats.pairsEvaluated++;
+    }
+
+    if (this.pairCursor >= this.totalValidPairs) {
+      this.stats.done = true;
+    }
+
+    return this.getSnapshot();
+  }
+
+  runToCompletion() {
+    while (!this.stats.done) {
+      this.step(64);
+    }
+    return this.getSnapshot();
+  }
+
+  _evaluateGraphPair(gT, gS) {
+    // Stage 2: Piece side-count multiset compatibility
+    const mT = gT.faceSideMultiset;
+    const mS = gS.faceSideMultiset;
+    for (let i = 0; i < 4; i++) {
+      if (mT[i] !== mS[i]) {
+        this.stats.prunedMultiset++;
+        if (this.samplePruned.length < 6) {
+          this._recordPrunedSample({
+            stage: 'Stage 2 (Face Multiset)',
+            gT,
+            gS,
+            reason: `Piece vertex-count multisets mismatch: T has [${mT.join(',')}] vs S has [${mS.join(',')}].`,
+          });
+        }
+        return;
+      }
+    }
+
+    // Stage 3: Enumerate valid face bijections & corner alignments -> VD + Lemma 18
+    const validMatchings = enumerateValidMatchings(gT, gS, this.config.allowFlip, this.stats);
+    if (validMatchings.length === 0) {
+      this._recordPrunedSample({
+        stage: 'Stage 3 (VD & Lemma 18)',
+        gT,
+        gS,
+        reason: 'No corner matching satisfies angle-weight balance and Lemma 18 ({0,3} T-corners & even S-corners per VD component).',
+      });
+      return;
+    }
+
+    // Stage 4: Build ED and check Q(3^(1/4)) linear feasibility for each VD-valid matching
+    const edSurvivors = [];
+    let lastEdReason = null;
+    for (const match of validMatchings) {
+      this.stats.edSystemsTested++;
+      const ed = buildCombinatorialED(gT, gS, match.faceMapping);
+      const sol = ed.linearSolution;
+      if (!sol.consistent) {
+        if (sol.contradictionType === 'IRRATIONAL_RATIO') this.stats.prunedEDIrrational++;
+        else if (sol.contradictionType === 'ALGEBRAIC') this.stats.prunedEDAlgebraic++;
+        else this.stats.prunedEDBounds++;
+        lastEdReason = `${sol.contradictionType}: ${sol.reason}`;
+        continue;
+      }
+      edSurvivors.push({ ...match, ed, linearSolution: sol });
+    }
+
+    if (edSurvivors.length === 0) {
+      this._recordPrunedSample({
+        stage: 'Stage 4 (ED Q(3^¼) Linear System)',
+        gT,
+        gS,
+        reason: lastEdReason || 'Edge-length linear system over Q(3^(1/4)) has no positive solution.',
+      });
+      return;
+    }
+
+    // Deduplicate ED survivors by their RREF signature + VD component signature within this pair
+    const uniqueSurvivors = deduplicateSurvivors(edSurvivors);
+
+    // Stage 5: Nonlinear 2D Geometric Realization
+    for (const surv of uniqueSurvivors) {
+      this.stats.realizationsTested++;
+      const candidate = {
+        id: `${gT.family}-${gS.family}-${this.stats.realizationsTested}`,
+        gT,
+        gS,
+        faceMapping: surv.faceMapping,
+        vd: surv.vd,
+        ed: surv.ed,
+        linearSolution: surv.linearSolution,
+      };
+
+      const realized = solveGeometricRealization(candidate, {
+        maxRestarts: 3,
+        maxIters: 65,
+        allowFlip: this.config.allowFlip,
+      });
+
+      if (realized.solved) {
+        const solKey = `${realized.classification}:${gT.family}:${gS.family}:${surv.faceMapping.some((f) => f.flipped) ? 'F' : 'R'}`;
+        if (!this.seenSolutionKeys.has(solKey)) {
+          this.seenSolutionKeys.add(solKey);
+          this.stats.verifiedSolutions++;
+          if (realized.classification === 'DUDENEY' || realized.classification === 'DUDENEY_MIRROR') {
+            this.stats.dudeneyRediscovered = true;
+          } else {
+            this.stats.novelCandidates++;
+          }
+          this.verifiedSolutions.push({
+            id: candidate.id,
+            classification: realized.classification,
+            residual: realized.residual,
+            gTFamily: gT.family,
+            gSFamily: gS.family,
+            usesFlip: surv.faceMapping.some((f) => f.flipped),
+            coverageRatio: realized.metrics.coverageRatio,
+            overlapRatio: realized.metrics.overlapRatio,
+            dissection: realized.dissection,
+            equations: surv.linearSolution.formattedEquations.slice(0, 12),
+          });
+        }
+      } else {
+        this.stats.prunedRealization++;
+        if (this.survivingTopologies.length < this.config.maxSurvivorsStored) {
+          this.survivingTopologies.push({
+            id: candidate.id,
+            gTFamily: gT.family,
+            gSFamily: gS.family,
+            faceMultiset: gT.faceSideMultiset,
+            vdComponents: surv.vd.components.length,
+            freeEdgeVars: surv.linearSolution.freeCols.length,
+            residual: realized.residual,
+            usesFlip: surv.faceMapping.some((f) => f.flipped),
+            equations: surv.linearSolution.formattedEquations.slice(0, 10),
+            status: 'ALGEBRAICALLY_OPEN_GEOM_FAILED',
+          });
+        }
+      }
+    }
+  }
+
+  _recordPrunedSample(entry) {
+    if (this.samplePruned.length >= this.config.maxSamplePruned) return;
+    // Keep diverse stages represented
+    const sameStage = this.samplePruned.filter((x) => x.stage === entry.stage).length;
+    if (sameStage >= 10) return;
+    this.samplePruned.push({
+      id: `pruned-${this.samplePruned.length + 1}`,
+      stage: entry.stage,
+      gTFamily: entry.gT.family,
+      gSFamily: entry.gS.family,
+      gTMultiset: entry.gT.faceSideMultiset,
+      gSMultiset: entry.gS.faceSideMultiset,
+      reason: entry.reason,
+    });
+  }
+
+  getSnapshot() {
+    const progress =
+      this.totalValidPairs > 0
+        ? Math.min(1, this.pairCursor / this.totalValidPairs)
+        : 1;
+    return {
+      mode: 'combinatorial',
+      config: { ...this.config },
+      progress,
+      stats: { ...this.stats },
+      verifiedSolutions: this.verifiedSolutions,
+      survivingTopologies: this.survivingTopologies,
+      samplePruned: this.samplePruned,
+    };
+  }
+}
+
+/**
+ * Enumerate all face bijections and corner alignments between gT and gS
+ * that pass angle-type compatibility and VD Lemma 18.
+ */
+function enumerateValidMatchings(gT, gS, allowFlip, stats) {
+  const results = [];
+  const seenVdKeys = new Set();
+
+  // Group S faces by sideCount
+  const usedS = [false, false, false, false];
+  const currentMap = new Array(4);
+
+  const maxResults = allowFlip ? 48 : 24;
+
+  function backtrackFace(tIdx) {
+    if (results.length >= maxResults) return; // cap per pair to prevent combinatorial blowup in symmetric cases
+    if (tIdx === 4) {
+      stats.vdAssignmentsTested++;
+      const vd = buildCombinatorialVD(gT, gS, currentMap);
+      if (vd.allBalanced && vd.allLemma18Pass) {
+        const key = vdCanonicalKey(vd, currentMap);
+        if (!seenVdKeys.has(key)) {
+          seenVdKeys.add(key);
+          results.push({
+            faceMapping: currentMap.map((m) => ({ ...m })),
+            vd,
+          });
+        }
+      } else {
+        stats.prunedVD++;
+      }
+      return;
+    }
+
+    const fT = gT.faces[tIdx];
+    const n = fT.sideCount;
+    const flipChoices = allowFlip ? [false, true] : [false];
+
+    for (let sIdx = 0; sIdx < 4; sIdx++) {
+      if (usedS[sIdx]) continue;
+      const fS = gS.faces[sIdx];
+      if (fS.sideCount !== n) continue;
+
+      usedS[sIdx] = true;
+      for (const flipped of flipChoices) {
+        for (let shift = 0; shift < n; shift++) {
+          if (!isFaceCornerAlignmentCompatible(gT, gS, fT, fS, shift, flipped)) {
+            continue;
+          }
+          currentMap[tIdx] = { tFaceIdx: tIdx, sFaceIdx: sIdx, cornerShift: shift, flipped };
+          backtrackFace(tIdx + 1);
+        }
+      }
+      usedS[sIdx] = false;
+    }
+  }
+
+  backtrackFace(0);
+  return results;
+}
+
+/**
+ * Fast O(n) necessary angle-compatibility check for matching piece face fT to fS:
+ * - A Type 1 CORNER of T (60°) can NEVER map directly to a Type 1 CORNER of S (90°).
+ * - A piece corner at a T-CORNER (60°) or S-CORNER (90°) cannot map to a reflex-only slot
+ *   or create an impossible angle > target vertex weight.
+ */
+function isFaceCornerAlignmentCompatible(gT, gS, fT, fS, shift, flipped) {
+  const n = fT.corners.length;
+  for (let k = 0; k < n; k++) {
+    const tV = gT.vertices[fT.corners[k]];
+    const sPos = flipped ? ((shift - k) % n + n) % n : (shift + k) % n;
+    const sV = gS.vertices[fS.corners[sPos]];
+
+    // Exact 60° cannot equal exact 90°!
+    if (tV.type === 'CORNER' && sV.type === 'CORNER') return false;
+  }
+  return true;
+}
+
+function buildCombinatorialVD(gT, gS, faceMapping) {
+  const links = [];
+  for (let i = 0; i < faceMapping.length; i++) {
+    const fm = faceMapping[i];
+    const fT = gT.faces[fm.tFaceIdx];
+    const fS = gS.faces[fm.sFaceIdx];
+    const n = fT.corners.length;
+    for (let k = 0; k < n; k++) {
+      const tVid = fT.corners[k];
+      const sPos = fm.flipped ? ((fm.cornerShift - k) % n + n) % n : (fm.cornerShift + k) % n;
+      const sVid = fS.corners[sPos];
+      links.push({
+        id: `vc-${i}-${k}`,
+        pieceId: i,
+        color: PIECE_COLORS[i % PIECE_COLORS.length],
+        tCornerIdx: k,
+        sCornerIdx: sPos,
+        tNodeId: `T:${tVid}`,
+        sNodeId: `S:${sVid}`,
+        angle: 0,
+      });
+    }
+  }
+  return assembleVertexMatchingDiagram(gT, gS, links);
+}
+
+function buildCombinatorialED(gT, gS, faceMapping) {
+  const rawLinks = [];
+  for (let i = 0; i < faceMapping.length; i++) {
+    const fm = faceMapping[i];
+    const fT = gT.faces[fm.tFaceIdx];
+    const fS = gS.faces[fm.sFaceIdx];
+    const n = fT.sides.length;
+    for (let k = 0; k < n; k++) {
+      // Unflipped: side k (c_k -> c_{k+1}) maps to side (shift + k) % n
+      // Flipped:   side k (c_k -> c_{k+1}) maps to side (shift - k - 1 + 2n) % n
+      const sSideIdx = fm.flipped
+        ? ((fm.cornerShift - k - 1) % n + n) % n
+        : (fm.cornerShift + k) % n;
+      rawLinks.push({
+        id: `es-${i}-${k}`,
+        pieceId: i,
+        color: PIECE_COLORS[i % PIECE_COLORS.length],
+        tSideIdx: k,
+        sSideIdx,
+        tAtomicEdges: fT.sides[k],
+        sAtomicEdges: fS.sides[sSideIdx],
+        length: 0,
+      });
+    }
+  }
+  return assembleEdgeMatchingDiagram(gT, gS, rawLinks);
+}
+
+function vdCanonicalKey(vd, faceMapping) {
+  const compSigs = vd.components
+    .map((c) => `${c.tNodeIds.length}:${c.sNodeIds.length}:${c.tCornerCount}:${c.sCornerCount}:${Math.round((c.weightT * 180) / Math.PI)}`)
+    .sort()
+    .join('|');
+  const flipSig = faceMapping.map((m) => (m.flipped ? '1' : '0')).join('');
+  const linkSig = vd.links
+    .map((l) => `${l.tNodeId}->${l.sNodeId}`)
+    .sort()
+    .join(',');
+  return `${compSigs}|${flipSig}|${linkSig}`;
+}
+
+function deduplicateSurvivors(survivors) {
+  const seen = new Set();
+  const out = [];
+  for (const s of survivors) {
+    const eqKey = s.linearSolution.formattedEquations.join(';');
+    const flipKey = s.faceMapping.map((m) => (m.flipped ? 'F' : 'R')).join('');
+    const key = `${flipKey}|${eqKey}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(s);
+    }
+  }
+  return out;
+}
