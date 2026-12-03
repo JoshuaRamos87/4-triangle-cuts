@@ -44,6 +44,7 @@ describe('Automated 4-Piece Search Pipeline', () => {
     assert.ok(dud.coverageRatio > 0.999, `Expected >99.9% coverage, got ${dud.coverageRatio}`);
     assert.ok(dud.overlapRatio < 0.001, `Expected <0.1% overlap, got ${dud.overlapRatio}`);
     assert.equal(dud.usesFlip, false);
+    assert.doesNotThrow(() => structuredClone(snap), 'Combinatorial snapshot must be Web Worker postMessage-safe');
   });
 
   it('relaxes matching search when allowFlip is enabled', () => {
@@ -71,7 +72,7 @@ describe('Automated 4-Piece Search Pipeline', () => {
     );
   });
 
-  it('Parametric explorer reproduces exact 100% fit at delta=0 and lower fit under perturbation', () => {
+  it('Parametric explorer reproduces exact 100% fit at delta=0, is structuredClone-safe, and lowers fit under perturbation', () => {
     const param = new ParametricSearchEngine({ maxSamples: 30, allowFlip: false });
     const snap = param.step(30);
     assert.equal(snap.stats.done, true);
@@ -80,5 +81,10 @@ describe('Automated 4-Piece Search Pipeline', () => {
     assert.ok(zeroPt, 'Rigidity curve must include delta = 0');
     assert.ok(zeroPt.coverage > 0.9999, `Expected 100% coverage at delta=0, got ${zeroPt.coverage}`);
     assert.ok(snap.topCandidates.length > 0);
+    assert.doesNotThrow(() => structuredClone(snap), 'Parametric snapshot must be Web Worker postMessage-safe');
+    const dudCand = snap.topCandidates.find((c) => c.family.includes('Dudeney'));
+    assert.ok(dudCand, 'Expected exact delta=0 Dudeney candidate in topCandidates');
+    assert.equal(dudCand.dissection.isHinged, false);
+    assert.equal(typeof dudCand.dissection.getHingedFrame, 'undefined');
   });
 });

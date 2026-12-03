@@ -203,7 +203,7 @@ export class ParametricSearchEngine {
     let metrics;
 
     if (isExactDudeneySeed) {
-      // Align with exact Dudeney reference transforms
+      // Align with exact Dudeney reference transforms (plain cloneable object, no functions)
       const ref = this.dudeneyRef;
       const pieces = ref.pieces;
       metrics = evaluateSquarePlacement(pieces.map((p) => p.squarePoly), this.sq);
@@ -212,9 +212,16 @@ export class ParametricSearchEngine {
         family: `${familyLabel} (δ = 0, Dudeney)`,
         metrics,
         dissection: {
-          ...ref,
           id: `param-dudeney-${this.sampleIdx}`,
           name: 'Parametric δ=0 (Exact Dudeney)',
+          mirrored: false,
+          triangle: ref.triangle,
+          square: ref.square,
+          pieces: ref.pieces,
+          cuts: ref.cuts,
+          hinges: ref.hinges,
+          keyPoints: ref.keyPoints,
+          isHinged: false,
         },
       };
     }

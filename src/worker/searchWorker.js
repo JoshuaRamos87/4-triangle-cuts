@@ -40,7 +40,7 @@ function stopLoop() {
 }
 
 self.onmessage = (e) => {
-  const { type, config } = e.data || {};
+  const { type, config, silent } = e.data || {};
 
   switch (type) {
     case 'CONFIGURE': {
@@ -76,7 +76,9 @@ self.onmessage = (e) => {
 
     case 'PAUSE': {
       stopLoop();
-      postSnapshot('PAUSED');
+      if (!silent) {
+        postSnapshot('PAUSED');
+      }
       break;
     }
 

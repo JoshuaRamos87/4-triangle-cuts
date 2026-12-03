@@ -96,26 +96,25 @@ export class SearchPanelController {
     this.dom.btnStart.textContent = flag ? 'Searching…' : 'Start Search';
   }
 
+  _applyModeUI(targetMode) {
+    this.mode = targetMode === 'parametric' ? 'parametric' : 'combinatorial';
+    const isComb = this.mode === 'combinatorial';
+    this.dom.btnModeComb.classList.toggle('is-active', isComb);
+    this.dom.btnModeParam.classList.toggle('is-active', !isComb);
+    this.dom.combOptionsCard.classList.toggle('is-hidden', !isComb);
+    this.dom.paramOptionsCard.classList.toggle('is-hidden', isComb);
+    this.dom.combResultsWrap.classList.toggle('is-hidden', !isComb);
+    this.dom.paramResultsWrap.classList.toggle('is-hidden', isComb);
+  }
+
   _bindEvents() {
     this.dom.btnModeComb.addEventListener('click', () => {
-      this.mode = 'combinatorial';
-      this.dom.btnModeComb.classList.add('is-active');
-      this.dom.btnModeParam.classList.remove('is-active');
-      this.dom.combOptionsCard.classList.remove('is-hidden');
-      this.dom.paramOptionsCard.classList.add('is-hidden');
-      this.dom.combResultsWrap.classList.remove('is-hidden');
-      this.dom.paramResultsWrap.classList.add('is-hidden');
+      this._applyModeUI('combinatorial');
       this.pushConfig();
     });
 
     this.dom.btnModeParam.addEventListener('click', () => {
-      this.mode = 'parametric';
-      this.dom.btnModeParam.classList.add('is-active');
-      this.dom.btnModeComb.classList.remove('is-active');
-      this.dom.paramOptionsCard.classList.remove('is-hidden');
-      this.dom.combOptionsCard.classList.add('is-hidden');
-      this.dom.paramResultsWrap.classList.remove('is-hidden');
-      this.dom.combResultsWrap.classList.add('is-hidden');
+      this._applyModeUI('parametric');
       this.pushConfig();
     });
 
@@ -181,9 +180,20 @@ export class SearchPanelController {
         const text = await file.text();
         const parsed = JSON.parse(text);
         if (parsed.searchSnapshot) {
-          this.latestSnapshot = parsed.searchSnapshot;
-          this._renderSnapshot(parsed.searchSnapshot);
-          this.dom.statusText.textContent = 'Imported JSON report';
+          if (this.isRunning) {
+            this._setRunning(false);
+            this.worker.postMessage({ type: 'PAUSE', silent: true });
+          }
+          const snap = parsed.searchSnapshot;
+          this._applyModeUI(snap.mode);
+          if (snap.config && typeof snap.config.allowFlip === 'boolean') {
+            this.dom.ruleModeIndicator.textContent = snap.config.allowFlip
+              ? 'Rule: Reflections Allowed (Imported)'
+              : 'Rule: Rigid / No Flip (Imported)';
+          }
+          this.latestSnapshot = snap;
+          this._renderSnapshot(snap);
+          this.dom.statusText.textContent = 'Imported report (click items to inspect)';
         } else if (parsed.pieces && parsed.triangle && parsed.square) {
           if (this.callbacks.onInspectDissection) {
             this.callbacks.onInspectDissection(parsed);
