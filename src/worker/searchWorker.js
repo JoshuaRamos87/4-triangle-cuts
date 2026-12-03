@@ -5,6 +5,7 @@
 
 import { CombinatorialSearchEngine } from '../search/searchPipeline.js';
 import { ParametricSearchEngine } from '../search/parametricExplorer.js';
+import { solveGeometricRealization } from '../search/realizationSolver.js';
 
 let mode = 'combinatorial';
 let engine = new CombinatorialSearchEngine();
@@ -40,7 +41,7 @@ function stopLoop() {
 }
 
 self.onmessage = (e) => {
-  const { type, config, silent } = e.data || {};
+  const { type, config, silent, itemId, retryPayload, restarts, maxIters, rngSeed } = e.data || {};
 
   switch (type) {
     case 'CONFIGURE': {
@@ -93,6 +94,47 @@ self.onmessage = (e) => {
       stopLoop();
       engine.reset();
       postSnapshot('RESET');
+      break;
+    }
+
+    case 'HAMMER_CANDIDATE': {
+      stopLoop();
+      if (!retryPayload) break;
+      const numRestarts = restarts || 100;
+      const candidate = {
+        id: retryPayload.id,
+        gT: retryPayload.gT,
+        gS: retryPayload.gS,
+        faceMapping: retryPayload.faceMapping,
+        linearSolution: {
+          determinedVars: new Map(retryPayload.determinedVars || []),
+        },
+      };
+      const res = solveGeometricRealization(candidate, {
+        maxRestarts: numRestarts,
+        maxIters: maxIters || 120,
+        allowFlip: !!retryPayload.allowFlip,
+        deepRetryThreshold: 0,
+        deepRestarts: 0,
+        exhaustiveRestarts: true,
+        rngSeed: rngSeed || ((Date.now() ^ 0x5a5a5a) >>> 0),
+        wideJitter: 0.65,
+      });
+      const attempt = !res.solved && res._buildAttempt ? res._buildAttempt() : null;
+      self.postMessage({
+        type: 'HAMMER_RESULT',
+        payload: {
+          itemId,
+          restarts: numRestarts,
+          result: {
+            solved: res.solved,
+            residual: res.residual,
+            classification: res.classification,
+            metrics: res.metrics || attempt?.metrics || null,
+            dissection: res.dissection || attempt?.dissection || null,
+          },
+        },
+      });
       break;
     }
 

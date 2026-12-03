@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { enumerateCutGraphs, SKELETON_FAMILIES } from '../src/search/skeletonEnumerator.js';
 import { CombinatorialSearchEngine } from '../src/search/searchPipeline.js';
 import { ParametricSearchEngine } from '../src/search/parametricExplorer.js';
+import { solveGeometricRealization } from '../src/search/realizationSolver.js';
 
 describe('Automated 4-Piece Search Pipeline', () => {
   it('enumerates all 11 planar 4-face families including corner-incident cuts and detects Lemma 14 violations', () => {
@@ -53,10 +54,25 @@ describe('Automated 4-Piece Search Pipeline', () => {
       );
     }
     assert.equal(snap.stats.bestNearMissResidual, snap.survivingTopologies[0].residual);
-    assert.equal(typeof snap.stats.deepRetriesTriggered, 'number');
+    assert.ok(snap.stats.deepRetriesTriggered > 0, 'Default 0.55 deep threshold should trigger deep retries on close near-misses');
     assert.ok(snap.survivingTopologies[0].dissection, 'Closest near-miss should attach inspectable dissection');
     assert.equal(snap.survivingTopologies[0].dissection.pieces.length, 4);
     assert.equal(snap.survivingTopologies[0].dissection.isHinged, false);
+
+    // Verify retryPayload survives JSON round-trip and re-runs cleanly through solveGeometricRealization
+    const payloadCopy = JSON.parse(JSON.stringify(snap.survivingTopologies[0].retryPayload));
+    assert.ok(payloadCopy && payloadCopy.gT && payloadCopy.gS);
+    const retest = solveGeometricRealization(
+      {
+        id: payloadCopy.id,
+        gT: payloadCopy.gT,
+        gS: payloadCopy.gS,
+        faceMapping: payloadCopy.faceMapping,
+        linearSolution: { determinedVars: new Map(payloadCopy.determinedVars) },
+      },
+      { maxRestarts: 8, exhaustiveRestarts: true, deepRetryThreshold: 0, deepRestarts: 0 }
+    );
+    assert.ok(Number.isFinite(retest.residual), 'Retry from JSON payload must produce a finite residual');
 
     assert.doesNotThrow(() => structuredClone(snap), 'Combinatorial snapshot must be Web Worker postMessage-safe');
   });

@@ -52,9 +52,13 @@ export function solveGeometricRealization(candidate, options = {}) {
     maxRestarts = 4,
     maxIters = 70,
     allowFlip = false,
-    deepRetryThreshold = 0.25,
+    deepRetryThreshold = 0.55,
     deepRestarts = 24,
     deepMaxIters = 100,
+    exhaustiveRestarts = false,
+    rngSeed = 1337,
+    wideJitter = 0.14,
+    baseParams = null,
   } = options;
   const { gT, gS, faceMapping, linearSolution } = candidate;
 
@@ -74,7 +78,11 @@ export function solveGeometricRealization(candidate, options = {}) {
   const orderPairsS = extractBoundaryOrderPairs(gS, layoutS);
 
   // Build deterministic smart seeds informed by linearSolution.determinedVars
-  const seeds = buildInitialSeeds(layoutT, layoutS, gT, gS, linearSolution, maxRestarts);
+  const seeds = buildInitialSeeds(layoutT, layoutS, gT, gS, linearSolution, maxRestarts, {
+    rngSeed,
+    wideJitter,
+    baseParams,
+  });
 
   // Residual evaluator F(params) -> Float64Array
   function evalResiduals(params) {
@@ -198,8 +206,8 @@ export function solveGeometricRealization(candidate, options = {}) {
       bestParams = result.params;
     }
     if (bestCost < 1e-11) break;
-    // Skip remaining restarts if first two starts stall far from Euclidean closure
-    if (sIdx >= 1 && bestCost > 0.18) break;
+    // Skip remaining restarts if first two starts stall far from Euclidean closure (unless exhaustive)
+    if (!exhaustiveRestarts && maxRestarts <= 4 && sIdx >= 1 && bestCost > 0.18) break;
   }
 
   let rmsResidual = Math.sqrt(bestCost);
@@ -538,6 +546,12 @@ function buildInitialSeeds(layoutT, layoutS, gT, gS, linearSolution, count, seed
 function computeSideHints(g, layout, linearSolution, edgeOffset, sideLength) {
   const hints = new Map();
   if (!linearSolution || !linearSolution.determinedVars) return hints;
+  const detMap = linearSolution.determinedVars instanceof Map
+    ? linearSolution.determinedVars
+    : Array.isArray(linearSolution.determinedVars)
+      ? new Map(linearSolution.determinedVars)
+      : null;
+  if (!detMap) return hints;
   const nSides = layout.nSides;
 
   for (let sideIdx = 0; sideIdx < nSides; sideIdx++) {
@@ -553,7 +567,7 @@ function computeSideHints(g, layout, linearSolution, edgeOffset, sideLength) {
         (e) => e.isBoundary && e.boundarySide === sideIdx && (e.u === curr || e.v === curr) && !visited.has(e.u === curr ? e.v : e.u)
       );
       if (!nextEdge) break;
-      const det = linearSolution.determinedVars.get(edgeOffset + nextEdge.id);
+      const det = detMap.get(edgeOffset + nextEdge.id);
       if (!det) {
         known = false;
         break;

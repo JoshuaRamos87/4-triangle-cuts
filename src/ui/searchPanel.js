@@ -24,6 +24,7 @@ export class SearchPanelController {
     this.allowFlip = false;
     this.activeCatalogTab = 'verified';
     this.isRunning = false;
+    this.hammeringItemId = null;
     this.latestSnapshot = null;
 
     this.worker = new Worker(new URL('../worker/searchWorker.js', import.meta.url), {
@@ -208,6 +209,12 @@ export class SearchPanelController {
 
   _onWorkerMessage(msg) {
     if (!msg || !msg.payload) return;
+
+    if (msg.type === 'HAMMER_RESULT') {
+      this._handleHammerResult(msg.payload);
+      return;
+    }
+
     this.latestSnapshot = msg.payload;
 
     if (msg.type === 'DONE') {
@@ -222,6 +229,59 @@ export class SearchPanelController {
     }
 
     this._renderSnapshot(msg.payload);
+  }
+
+  _handleHammerResult({ itemId, restarts, result }) {
+    this.hammeringItemId = null;
+    const snap = this.latestSnapshot;
+    if (!snap || snap.mode !== 'combinatorial') return;
+
+    const list = snap.survivingTopologies || [];
+    const idx = list.findIndex((x) => x.id === itemId);
+    if (idx === -1) {
+      this._renderSnapshot(snap);
+      return;
+    }
+
+    const item = list[idx];
+    if (result.solved && result.dissection) {
+      list.splice(idx, 1);
+      snap.verifiedSolutions.push({
+        id: item.id,
+        classification: result.classification,
+        residual: result.residual,
+        gTFamily: item.gTFamily,
+        gSFamily: item.gSFamily,
+        usesFlip: item.usesFlip,
+        coverageRatio: result.metrics?.coverageRatio ?? 1,
+        overlapRatio: result.metrics?.overlapRatio ?? 0,
+        dissection: result.dissection,
+        equations: item.equations || [],
+      });
+      snap.stats.verifiedSolutions = snap.verifiedSolutions.length;
+      if (result.classification === 'DUDENEY' || result.classification === 'DUDENEY_MIRROR') {
+        snap.stats.dudeneyRediscovered = true;
+      } else {
+        snap.stats.novelCandidates = (snap.stats.novelCandidates || 0) + 1;
+      }
+      this.activeCatalogTab = 'verified';
+      this.dom.catalogTabs.forEach((t) => t.classList.toggle('is-active', t.dataset.cat === 'verified'));
+      this.dom.statusText.textContent = `★ Hammer ×${restarts} found a VERIFIED solution!`;
+    } else {
+      item.hammeredCount = (item.hammeredCount || 0) + restarts;
+      item.deepRetried = true;
+      if (Number.isFinite(result.residual) && result.residual < item.residual) {
+        item.residual = result.residual;
+        item.coverageRatio = result.metrics?.coverageRatio ?? item.coverageRatio;
+        item.overlapRatio = result.metrics?.overlapRatio ?? item.overlapRatio;
+        item.dissection = result.dissection ?? item.dissection;
+      }
+      list.sort((a, b) => a.residual - b.residual);
+      snap.stats.bestNearMissResidual = list[0]?.residual ?? null;
+      this.dom.statusText.textContent = `Hammer ×${restarts} complete: best residual ${item.residual.toFixed(4)} (${item.hammeredCount} extra tries)`;
+    }
+
+    this._renderSnapshot(snap);
   }
 
   _renderSnapshot(snap) {
@@ -373,21 +433,52 @@ export class SearchPanelController {
             ? ` · fit ${(s.coverageRatio * 100).toFixed(1)}% · overlap ${(s.overlapRatio * 100).toFixed(1)}%`
             : '';
         const flipMeta = typeof s.usesFlip === 'boolean' ? ` · ${s.usesFlip ? 'Flipped' : 'Rigid'}` : '';
+        const hammerMeta = s.hammeredCount > 0 ? ` · hammered ×${s.hammeredCount}` : '';
         const pill = hasDissection
           ? s.deepRetried
-            ? `<span class="verdict-pill ${s.residual < 0.25 ? 'is-warn' : 'is-neutral'}">Deep Retried · Inspect →</span>`
+            ? `<span class="verdict-pill ${s.residual < 0.55 ? 'is-warn' : 'is-neutral'}">Deep Retried · Inspect →</span>`
             : '<span class="verdict-pill is-neutral">Inspect →</span>'
           : '<span class="verdict-pill is-neutral">No 2D Closure</span>';
+
+        const isThisHammering = this.hammeringItemId === s.id;
+        const hammerBtnHtml = s.retryPayload
+          ? `<button type="button" class="btn btn-secondary btn-sm btn-hammer"${this.hammeringItemId !== null ? ' disabled' : ''}>${isThisHammering ? 'Hammering…' : 'Hammer ×100'}</button>`
+          : '';
 
         el.innerHTML = `
           <div>
             <div class="catalog-item-title">${s.gTFamily} → ${s.gSFamily} <span class="mono-meta">faces [${s.faceMultiset.join(',')}]</span></div>
             <div class="catalog-item-meta mono">
-              Passed Lemma 14, 𝒱𝒟 Lemma 18 (${s.vdComponents} comps), ℰ𝒟 Q(3^¼) (${s.freeEdgeVars} free) · LM residual: ${s.residual.toFixed(4)}${fitMeta}${flipMeta}
+              Passed Lemma 14, 𝒱𝒟 Lemma 18 (${s.vdComponents} comps), ℰ𝒟 Q(3^¼) (${s.freeEdgeVars} free) · LM residual: ${s.residual.toFixed(4)}${fitMeta}${flipMeta}${hammerMeta}
             </div>
           </div>
-          ${pill}
+          <div class="catalog-item-actions">
+            ${hammerBtnHtml}
+            ${pill}
+          </div>
         `;
+        if (s.retryPayload) {
+          const hammerBtn = el.querySelector('.btn-hammer');
+          hammerBtn.addEventListener('click', (evt) => {
+            evt.stopPropagation();
+            if (this.hammeringItemId !== null) return;
+            if (this.isRunning) {
+              this._setRunning(false);
+              this.worker.postMessage({ type: 'PAUSE', silent: true });
+            }
+            this.hammeringItemId = s.id;
+            this.dom.statusText.textContent = `Hammering ${s.gTFamily} → ${s.gSFamily} with 100 restarts…`;
+            this._renderCombinatorialCatalog(snap);
+            this.worker.postMessage({
+              type: 'HAMMER_CANDIDATE',
+              itemId: s.id,
+              retryPayload: s.retryPayload,
+              restarts: 100,
+              maxIters: 120,
+              rngSeed: (Date.now() + (s.hammeredCount || 0) * 997) >>> 0,
+            });
+          });
+        }
         if (hasDissection) {
           el.addEventListener('click', () => {
             if (this.callbacks.onInspectDissection) {

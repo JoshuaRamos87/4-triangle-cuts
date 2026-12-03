@@ -37,6 +37,9 @@ node scripts/hunt.mjs --out=hunt-rigid.json
 
 # Include piece reflections (flipping) and k=1 bent cuts
 node scripts/hunt.mjs --flip --subdiv=1 --out=hunt-flip.json
+
+# Deeper multi-start thoroughness on close calls
+node scripts/hunt.mjs --flip --restarts=8 --deep-threshold=0.75 --deep-restarts=40 --out=hunt-deep.json
 ```
 
 ## Running Automated Tests

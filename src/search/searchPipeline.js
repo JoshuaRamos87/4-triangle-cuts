@@ -34,6 +34,11 @@ export class CombinatorialSearchEngine {
       allowFlip: !!config.allowFlip,
       maxSamplePruned: config.maxSamplePruned || 40,
       maxSurvivorsStored: config.maxSurvivorsStored || 80,
+      maxRestarts: config.maxRestarts || 3,
+      maxIters: config.maxIters || 65,
+      deepRetryThreshold: config.deepRetryThreshold !== undefined ? Number(config.deepRetryThreshold) : 0.55,
+      deepRestarts: config.deepRestarts !== undefined ? Number(config.deepRestarts) : 24,
+      deepMaxIters: config.deepMaxIters || 100,
       shardIndex: config.shardIndex || 0,
       shardCount: config.shardCount || 1,
     };
@@ -257,9 +262,13 @@ export class CombinatorialSearchEngine {
       };
 
       const realized = solveGeometricRealization(candidate, {
-        maxRestarts: 3,
-        maxIters: 65,
+        maxRestarts: this.config.maxRestarts,
+        maxIters: this.config.maxIters,
         allowFlip: this.config.allowFlip,
+        deepRetryThreshold: this.config.deepRetryThreshold,
+        deepRestarts: this.config.deepRestarts,
+        deepMaxIters: this.config.deepMaxIters,
+        exhaustiveRestarts: this.config.maxRestarts > 4,
       });
 
       if (realized.deepRetried) {
@@ -324,10 +333,12 @@ export class CombinatorialSearchEngine {
       freeEdgeVars: surv.linearSolution.freeCols.length,
       residual: realized.residual,
       deepRetried: !!realized.deepRetried,
+      hammeredCount: 0,
       usesFlip,
       coverageRatio: attempt?.metrics?.coverageRatio ?? null,
       overlapRatio: attempt?.metrics?.overlapRatio ?? null,
       dissection: attempt?.dissection ?? null,
+      retryPayload: packRetryPayload(candidate, usesFlip || !!this.config.allowFlip),
       equations: surv.linearSolution.formattedEquations.slice(0, 10),
       status: 'ALGEBRAICALLY_OPEN_GEOM_FAILED',
     });
@@ -547,4 +558,40 @@ function deduplicateSurvivors(survivors) {
     }
   }
   return out;
+}
+
+function packGraphForRetry(g) {
+  return {
+    family: g.family,
+    vertices: g.vertices.map((v) => ({
+      id: v.id,
+      type: v.type,
+      targetCornerIdx: v.targetCornerIdx,
+      flatFace: v.flatFace,
+    })),
+    edges: g.edges.map((e) => ({
+      id: e.id,
+      u: e.u,
+      v: e.v,
+      isBoundary: e.isBoundary,
+      boundarySide: e.boundarySide,
+    })),
+    faces: g.faces.map((f) => ({
+      corners: f.corners.slice(),
+      rawCycle: f.rawCycle.slice(),
+    })),
+  };
+}
+
+function packRetryPayload(candidate, allowFlip) {
+  return {
+    id: candidate.id,
+    allowFlip: !!allowFlip,
+    gT: packGraphForRetry(candidate.gT),
+    gS: packGraphForRetry(candidate.gS),
+    faceMapping: candidate.faceMapping.map((m) => ({ ...m })),
+    determinedVars: candidate.linearSolution?.determinedVars
+      ? Array.from(candidate.linearSolution.determinedVars.entries()).map(([k, v]) => [k, { value: v.value }])
+      : [],
+  };
 }

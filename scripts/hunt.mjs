@@ -7,7 +7,7 @@
  * corner-incident cuts, optional piece reflections (flipping), and optional k=1 bends.
  *
  * Usage:
- *   node scripts/hunt.mjs [--flip] [--no-corner-cuts] [--subdiv=1] [--threads=8] [--families=H-TREE,CROSS-X,...] [--out=report.json]
+ *   node scripts/hunt.mjs [--flip] [--no-corner-cuts] [--subdiv=1] [--restarts=N] [--deep-threshold=X] [--deep-restarts=N] [--threads=8] [--families=H-TREE,CROSS-X,...] [--out=report.json]
  */
 
 import os from 'node:os';
@@ -53,6 +53,10 @@ function parseArgs(argv) {
     allowFlip: false,
     allowCornerCuts: true,
     maxSubdivisions: 0,
+    maxRestarts: 3,
+    deepRetryThreshold: 0.55,
+    deepRestarts: 24,
+    deepMaxIters: 100,
     threads: Math.max(1, Math.min(os.cpus().length, 16)),
     families: SKELETON_FAMILIES.map((f) => f.id),
     outFile: null,
@@ -62,7 +66,17 @@ function parseArgs(argv) {
     if (arg === '--flip') opts.allowFlip = true;
     else if (arg === '--no-corner-cuts') opts.allowCornerCuts = false;
     else if (arg.startsWith('--subdiv=')) opts.maxSubdivisions = Number(arg.split('=')[1]) || 0;
-    else if (arg.startsWith('--threads=')) opts.threads = Math.max(1, Number(arg.split('=')[1]) || 1);
+    else if (arg.startsWith('--restarts=')) opts.maxRestarts = Math.max(1, Number(arg.split('=')[1]) || 3);
+    else if (arg.startsWith('--deep-threshold=')) {
+      const v = Number(arg.split('=')[1]);
+      if (Number.isFinite(v) && v >= 0) opts.deepRetryThreshold = v;
+    } else if (arg.startsWith('--deep-restarts=')) {
+      const v = Number(arg.split('=')[1]);
+      if (Number.isFinite(v) && v >= 0) opts.deepRestarts = v;
+    } else if (arg.startsWith('--deep-iters=')) {
+      const v = Number(arg.split('=')[1]);
+      if (Number.isFinite(v) && v >= 10) opts.deepMaxIters = v;
+    } else if (arg.startsWith('--threads=')) opts.threads = Math.max(1, Number(arg.split('=')[1]) || 1);
     else if (arg.startsWith('--families=')) opts.families = arg.split('=')[1].split(',').map((s) => s.trim()).filter(Boolean);
     else if (arg.startsWith('--out=')) opts.outFile = arg.split('=')[1];
   }
@@ -79,6 +93,7 @@ function runMain() {
   console.log(`  Rule Mode     : ${opts.allowFlip ? 'Reflections ALLOWED (Flipping ON)' : 'Strict Rigid Motions (No Flipping)'}`);
   console.log(`  Corner Cuts   : ${opts.allowCornerCuts ? 'ENABLED (split 60°/90° corners)' : 'Disabled'}`);
   console.log(`  Subdivisions  : k = ${opts.maxSubdivisions}`);
+  console.log(`  Initial Starts: ${opts.maxRestarts} | Deep Cutoff: < ${opts.deepRetryThreshold} (×${opts.deepRestarts} restarts)`);
   console.log(`  Families (${opts.families.length}) : ${opts.families.join(', ')}`);
   console.log(`  CPU Threads   : ${opts.threads}`);
   console.log('----------------------------------------------------------------');
@@ -106,6 +121,10 @@ function runMain() {
           allowFlip: opts.allowFlip,
           allowCornerCuts: opts.allowCornerCuts,
           maxSubdivisions: opts.maxSubdivisions,
+          maxRestarts: opts.maxRestarts,
+          deepRetryThreshold: opts.deepRetryThreshold,
+          deepRestarts: opts.deepRestarts,
+          deepMaxIters: opts.deepMaxIters,
           shardIndex: i,
           shardCount: opts.threads,
           maxSamplePruned: 10,
