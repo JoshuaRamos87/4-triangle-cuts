@@ -252,7 +252,7 @@ export class CombinatorialSearchEngine {
     for (const surv of uniqueSurvivors) {
       this.stats.realizationsTested++;
       const candidate = {
-        id: `${gT.family}-${gS.family}-${this.stats.realizationsTested}`,
+        id: `s${this.config.shardIndex}-${gT.family}-${gS.family}-${this.stats.realizationsTested}`,
         gT,
         gS,
         faceMapping: surv.faceMapping,

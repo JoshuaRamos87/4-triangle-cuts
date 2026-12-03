@@ -117,4 +117,40 @@ describe('Automated 4-Piece Search Pipeline', () => {
     assert.equal(dudCand.dissection.isHinged, false);
     assert.equal(typeof dudCand.dissection.getHingedFrame, 'undefined');
   });
+
+  it('produces shard-prefixed, collision-free candidate IDs across multi-shard runs', () => {
+    const shard0 = new CombinatorialSearchEngine({
+      families: ['H-TREE', 'CROSS-X'],
+      allowCornerCuts: false,
+      allowFlip: false,
+      shardIndex: 0,
+      shardCount: 2,
+    });
+    const shard1 = new CombinatorialSearchEngine({
+      families: ['H-TREE', 'CROSS-X'],
+      allowCornerCuts: false,
+      allowFlip: false,
+      shardIndex: 1,
+      shardCount: 2,
+    });
+
+    const snap0 = shard0.step(200);
+    const snap1 = shard1.step(200);
+
+    assert.ok(snap0.survivingTopologies.length > 0 && snap1.survivingTopologies.length > 0);
+    for (const item of snap0.survivingTopologies) {
+      assert.ok(item.id.startsWith('s0-'), `Expected s0- prefix, got ${item.id}`);
+    }
+    for (const item of snap1.survivingTopologies) {
+      assert.ok(item.id.startsWith('s1-'), `Expected s1- prefix, got ${item.id}`);
+    }
+
+    const mergedIds = [
+      ...snap0.survivingTopologies.map((x) => x.id),
+      ...snap1.survivingTopologies.map((x) => x.id),
+      ...snap0.verifiedSolutions.map((x) => x.id),
+      ...snap1.verifiedSolutions.map((x) => x.id),
+    ];
+    assert.equal(new Set(mergedIds).size, mergedIds.length, 'Expected zero ID collisions across shards');
+  });
 });

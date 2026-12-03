@@ -186,6 +186,15 @@ export class SearchPanelController {
             this.worker.postMessage({ type: 'PAUSE', silent: true });
           }
           const snap = parsed.searchSnapshot;
+          if (Array.isArray(snap.survivingTopologies)) {
+            const seenIds = new Set();
+            snap.survivingTopologies.forEach((item, idx) => {
+              if (!item.id || seenIds.has(item.id)) {
+                item.id = `${item.id || 'nm'}-imp${idx}`;
+              }
+              seenIds.add(item.id);
+            });
+          }
           this._applyModeUI(snap.mode);
           if (snap.config && typeof snap.config.allowFlip === 'boolean') {
             this.dom.ruleModeIndicator.textContent = snap.config.allowFlip
